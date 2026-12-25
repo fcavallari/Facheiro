@@ -23,6 +23,7 @@ if (!defined('FACHEIRO_ENGINE_LOADED')) {
     require_once __DIR__ . '/db.php';
     require_once __DIR__ . '/signatures.php';
     require_once __DIR__ . '/files.php';
+    require_once __DIR__ . '/quarantine.php';
     require_once __DIR__ . '/layout.php';
     require_once __DIR__ . '/scanner.php';
     require_once __DIR__ . '/cleanup.php';

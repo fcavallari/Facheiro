@@ -101,9 +101,9 @@ function facheiro_cli_main(array $argv)
         echo "                        the official package zips (byte-verified against the checksum\n";
         echo "                        manifest before writing; honors dryrun=1). EXTRA files are\n";
         echo "                        never touched. Take a backup first.\n";
-        echo "  quarantinedir=/path   With restore: copy each original aside (as *.quarantine)\n";
-        echo "                        before overwriting, preserving evidence. Keep it outside\n";
-        echo "                        the webroot.\n";
+        echo "  quarantinedir=/path   Preserve originals before cleanup or restore. Choose a private\n";
+        echo "                        location outside scanned directories and webroots. Defaults\n";
+        echo "                        to a private directory created under the system temp folder.\n";
         echo "  scantimes=1           Report timestamp anomalies (files modified apart from their\n";
         echo "                        package, possible faked mtimes). Report-only heuristics.\n";
         echo "                        scandirectory must be the WordPress root (default: current dir)\n";

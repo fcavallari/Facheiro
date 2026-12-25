@@ -38,14 +38,6 @@ class IntegrityScanner extends Scanner
     {
         $root = require_wordpress_root($this->ctx->root());
 
-        if ($this->ctx->has('quarantinedir')) {
-            $quarantine_real = @realpath($this->ctx->get('quarantinedir'));
-            $root_real = @realpath($root);
-            if (false !== $quarantine_real && false !== $root_real && 0 === strpos($quarantine_real . '/', $root_real . '/')) {
-                $this->progress("Warning: quarantinedir is inside the scanned tree - move it outside the webroot so quarantined files cannot be served.\n");
-            }
-        }
-
         $layout = Layout::of($this->ctx);
         Layout::report_notes($this->ctx, false);
         $units = array(array('core' => 1));
@@ -740,7 +732,7 @@ class IntegrityScanner extends Scanner
                 if (null !== $metrics) {
                     $metrics['missing_files']++;
                 }
-                $restorable[] = array('rel' => $relative_path, 'expected' => $expected);
+                $restorable[] = array('rel' => $relative_path, 'expected' => $expected, 'before' => null);
                 continue;
             }
 
@@ -761,7 +753,7 @@ class IntegrityScanner extends Scanner
                 $severity = is_php_file($relative_path) ? 'HIGH' : 'MEDIUM';
                 $this->report($severity, 'INTEGRITY_MODIFIED', $full_path, $label . ': checksum does not match the official package');
                 $totals['MODIFIED']++;
-                $restorable[] = array('rel' => $relative_path, 'expected' => $expected);
+                $restorable[] = array('rel' => $relative_path, 'expected' => $expected, 'before' => $actual_md5);
             }
         }
 
@@ -811,29 +803,6 @@ class IntegrityScanner extends Scanner
         return (true);
     }
 
-    private function quarantine_original($target, $relative_path, $label)
-    {
-        ///////////////
-        // Overwriting a backdoored file destroys the evidence an IR needs.
-        // With quarantinedir= set, the original is copied there first, with a
-        // .quarantine suffix so nothing serves or executes it.
-        //////////////
-        $quarantine_base = rtrim($this->ctx->get('quarantinedir'), '/');
-        $quarantine_root = $quarantine_base . '/' . str_replace(' ', '-', $label);
-        $dest = $quarantine_root . '/' . $relative_path . '.quarantine';
-        $dest_dir = dirname($dest);
-        if (!is_dir($dest_dir) && !@mkdir($dest_dir, 0700, true)) {
-            return (false);
-        }
-        // The label and the path are checked before this point, but the
-        // quarantine folder itself may hold a planted symlink: the copy only
-        // goes where quarantinedir really is.
-        if (!self::is_inside($dest_dir, $quarantine_base)) {
-            return (false);
-        }
-        return (@copy($target, $dest));
-    }
-
     private function restore_package_files($base_dir, $zip_url, $offline_zip_name, $zip_prefix, $items, $label)
     {
         if (!class_exists('ZipArchive')) {
@@ -862,75 +831,84 @@ class IntegrityScanner extends Scanner
             return;
         }
 
-        foreach ($items as $item) {
-            if (!self::is_safe_relative_path($item['rel'])) {
-                $this->report('ERROR', 'RESTORE_FAILED', $base_dir, $label . ': "' . $item['rel'] . '" is not a plain relative path, refusing to restore');
-                continue;
-            }
-            $target = $base_dir . '/' . $item['rel'];
+        $protected = quarantine_roots($this->ctx, $this->ctx->root(), array($base_dir));
+        try {
+            foreach ($items as $item) {
+                if (!self::is_safe_relative_path($item['rel'])) {
+                    $this->report('ERROR', 'RESTORE_FAILED', $base_dir, $label . ': "' . $item['rel'] . '" is not a plain relative path, refusing to restore');
+                    continue;
+                }
+                $target = $base_dir . '/' . $item['rel'];
 
-            $content = $zip->getFromName($zip_prefix . $item['rel']);
-            if (false === $content) {
-                $this->report('ERROR', 'RESTORE_FAILED', $target, $label . ': file not found inside the package zip');
-                continue;
-            }
+                $content = $zip->getFromName($zip_prefix . $item['rel']);
+                if (false === $content) {
+                    $this->report('ERROR', 'RESTORE_FAILED', $target, $label . ': file not found inside the package zip');
+                    continue;
+                }
+                if (!self::md5_in_list(md5($content), $item['expected'])) {
+                    $this->report('ERROR', 'RESTORE_FAILED', $target, $label . ': packaged file does not match the reference checksum, refusing to restore');
+                    continue;
+                }
 
-            ///////////////
-            // Only byte-verified content is ever written: the packaged file must
-            // match the reference manifest, so a tampered zip (or a manifest/zip
-            // version mix-up) can never plant content.
-            //////////////
-            if (!self::md5_in_list(md5($content), $item['expected'])) {
-                $this->report('ERROR', 'RESTORE_FAILED', $target, $label . ': packaged file does not match the reference checksum, refusing to restore');
-                continue;
+                $this->restore_target($target, $base_dir, $protected, $item['before'], $content, $label);
             }
+        } finally {
+            $zip->close();
+        }
+    }
 
-            ///////////////
-            // The write must land inside the package directory. A symlink
-            // planted by the web user (the file itself, or a package
-            // subfolder pointing elsewhere) would otherwise make a restore
-            // run as a more privileged operator write outside the tree. The
-            // link check is read-only, so the dry run reports it too; the
-            // folder check comes after the folder exists, below.
-            //////////////
-            if (@is_link($target)) {
-                $this->report('ERROR', 'RESTORE_FAILED', $target, $label . ': the file is a symbolic link, refusing to restore over it (remove the link first)');
-                continue;
-            }
-
-            if ($this->ctx->has('dryrun')) {
-                $this->report('INFO', 'INTEGRITY_RESTORABLE', $target, $label . ' (dry run: not restored)');
-                continue;
-            }
-
-            if ($this->ctx->has('quarantinedir') && is_file($target) && !$this->quarantine_original($target, $item['rel'], $label)) {
-                $this->report('ERROR', 'RESTORE_FAILED', $target, $label . ': could not quarantine the original, refusing to overwrite it');
-                continue;
-            }
-
-            $target_dir = dirname($target);
-            if (!is_dir($target_dir) && !@mkdir($target_dir, 0755, true)) {
-                $this->report('ERROR', 'RESTORE_FAILED', $target, $label . ': could not create the target directory');
-                continue;
-            }
-            if (!self::is_inside($target_dir, $base_dir)) {
-                $this->report('ERROR', 'RESTORE_FAILED', $target, $label . ': the target folder resolves outside the package directory (symlink?), refusing to restore');
-                continue;
-            }
-            if (!write_cleaned_file($target, $content)) {
-                $this->report('ERROR', 'RESTORE_FAILED', $target, $label . ': could not write the restored file');
-                continue;
-            }
-            $this->report('INFO', 'INTEGRITY_RESTORED', $target, $label . ': pristine copy restored from the official package');
+    private function restore_target($path, $base_dir, array $protected, $before, $content, $label)
+    {
+        list($target, $error) = mutation_target($path, array($base_dir), null === $before);
+        if (null !== $error) {
+            $this->report('ERROR', 'RESTORE_FAILED', $path, $label . ': ' . $error);
+            return;
         }
 
-        $zip->close();
+        $original_sha256 = null;
+        $destination = null;
+        if (null !== $before) {
+            $original_sha256 = @hash_file('sha256', $target);
+            $current = @hash_file('md5', $target);
+            if (false === $original_sha256 || false === $current || !hash_equals($before, $current)) {
+                $this->report('ERROR', 'RESTORE_FAILED', $path, $label . ': the original changed or could not be read');
+                return;
+            }
+            list($destination, $error) = Quarantine::destination($this->ctx, $protected);
+            if (null !== $error) {
+                $this->report('ERROR', 'RESTORE_FAILED', $path, $label . ': ' . $error);
+                return;
+            }
+        } elseif (!mutation_original_matches($target, null)) {
+            $this->report('ERROR', 'RESTORE_FAILED', $path, $label . ': a file appeared at the target after verification');
+            return;
+        }
+
+        if ($this->ctx->has('dryrun')) {
+            $this->report('INFO', 'INTEGRITY_RESTORABLE', $path, $label . ' (dry run: not restored)');
+            return;
+        }
+
+        $context = array();
+        if (null !== $destination) {
+            list($evidence, $error) = Quarantine::preserve($destination, $target, $original_sha256, $protected);
+            if (null !== $error) {
+                $this->report('ERROR', 'RESTORE_FAILED', $path, $label . ': ' . $error);
+                return;
+            }
+            $context[] = 'original saved to ' . $evidence;
+        }
+
+        if (!create_mutation_parent($target) || !write_cleaned_file($target, $content, $original_sha256)) {
+            $this->report('ERROR', 'RESTORE_FAILED', $path, $label . ': could not write the restored file', $context);
+            return;
+        }
+        $this->report('INFO', 'INTEGRITY_RESTORED', $path, $label . ': pristine copy restored from the official package', $context);
     }
 
     ///////////////
     // Versions read from headers on a compromised host go into URLs, file
-    // names under checksumdir= and the quarantine folder name: only plain
-    // version strings are accepted, anything else is "no reference".
+    // names under checksumdir=. Accept plain version strings.
     //////////////
     public static function is_safe_version($version)
     {

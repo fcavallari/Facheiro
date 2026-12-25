@@ -74,7 +74,10 @@ class TreeWalk implements \IteratorAggregate
         if (false === $real) {
             return (null);
         }
-        $real = rtrim(str_replace('\\', '/', $real), '/');
+        if ('\\' === DIRECTORY_SEPARATOR) {
+            $real = str_replace('\\', '/', $real);
+        }
+        $real = rtrim($real, '/');
         return ('' === $real ? '/' : $real);
     }
 
@@ -250,15 +253,143 @@ function is_php_file($path)
     return (preg_match('@\.(?:ph(?:p[34578]?|t|tml|ps)|inc)$@i', $path) === 1);
 }
 
-function write_cleaned_file($file_path, $cleaned_content)
+// A preview checks the closest existing directory without creating any
+// missing directories. Return a canonical target for subsequent writes.
+function mutation_target($path, array $roots, $allow_missing)
 {
-    // Write to a temp file and rename over the target so the original is never
-    // truncated in place by a partial write (disk full, killed mid-write).
+    clearstatcache(true);
+    if (is_link($path)) {
+        return array(null, 'the target file is a symbolic link');
+    }
+    $is_file = is_file($path);
+    if (!$is_file && (!$allow_missing || file_exists($path))) {
+        return array(null, 'the target is not a regular file');
+    }
+    if ($is_file && !is_readable($path)) {
+        return array(null, 'the original file cannot be read');
+    }
+    if (!$is_file && !can_publish_missing()) {
+        return array(null, 'PHP cannot publish a missing file without overwriting a concurrently created file');
+    }
+
+    $dir = dirname($path);
+    $missing = array();
+    while (!is_dir($dir)) {
+        $parent = dirname($dir);
+        if (!$allow_missing || is_link($dir) || file_exists($dir) || $parent === $dir) {
+            return array(null, 'the target folder is not an accessible directory');
+        }
+        array_unshift($missing, basename($dir));
+        $dir = $parent;
+    }
+    $real = TreeWalk::real($dir);
+    foreach ($roots as $root) {
+        $base = TreeWalk::real($root);
+        if (null === $base || null === $real || !TreeWalk::within($real, $base)) {
+            continue;
+        }
+        if (!is_writable($real) || ('/' === DIRECTORY_SEPARATOR && !is_executable($real))) {
+            return array(null, 'the target folder is not writable');
+        }
+        $suffix = implode('/', array_merge($missing, array(basename($path))));
+        return array(rtrim($real, '/') . '/' . $suffix, null);
+    }
+    return array(null, 'the target folder resolves outside the allowed roots (symlink?)');
+}
+
+// Keep evidence out of scanned roots, even when scanning a subdirectory
+// of a known WordPress install or scanning a separate linked package.
+function quarantine_roots(Context $ctx, $scan_dir, array $additional = array())
+{
+    $roots = array_merge(scan_roots($ctx, $scan_dir), $additional);
+    if (null !== $ctx->plugin_dir && '' !== $ctx->plugin_dir) {
+        $roots[] = $ctx->plugin_dir;
+    }
+    $sites = array();
+    $covered = array();
+    foreach ($roots as $root) {
+        $dir = TreeWalk::real($root);
+        while (null !== $dir) {
+            if (is_wordpress_root($dir)) {
+                if (!isset($sites[$dir])) {
+                    $sites[$dir] = $dir;
+                    $same_site = $dir === TreeWalk::real($ctx->root());
+                    $remove = $same_site ? array('restore') : array('restore', 'contentdir', 'plugindir', 'muplugindir');
+                    $site = $ctx->with(array('scandirectory' => $dir, 'dryrun' => 1), $remove);
+                    $layout = Layout::of($site);
+                    list($mu_dirs) = $layout->mu_plugin_inventory($site);
+                    $covered = array_merge($covered, $layout->outside_root, $mu_dirs);
+                }
+                break;
+            }
+            $parent = dirname($dir);
+            $dir = $parent === $dir ? null : $parent;
+        }
+    }
+    return (array_unique(array_merge($roots, $sites, $covered)));
+}
+
+function mutation_original_matches($path, $expected_sha256)
+{
+    clearstatcache(true);
+    if (is_link($path)) {
+        return (false);
+    }
+    if (null === $expected_sha256) {
+        return (!file_exists($path));
+    }
+    $actual = is_file($path) ? @hash_file('sha256', $path) : false;
+    return (false !== $actual && hash_equals($expected_sha256, $actual));
+}
+
+// Create only the validated absolute path. Check every existing parent
+// again before creating a child in case the directory changed after preview.
+function create_mutation_parent($path)
+{
+    $dir = dirname($path);
+    $missing = array();
+    while (!is_dir($dir)) {
+        $parent = dirname($dir);
+        if (is_link($dir) || file_exists($dir) || $parent === $dir) {
+            return (false);
+        }
+        $missing[] = $dir;
+        $dir = $parent;
+    }
+    foreach (array_reverse($missing) as $next) {
+        clearstatcache(true);
+        if (TreeWalk::real(dirname($next)) !== dirname($next)) {
+            return (false);
+        }
+        if (!@mkdir($next, 0755) && (!is_dir($next) || is_link($next))) {
+            return (false);
+        }
+    }
+    return (TreeWalk::real(dirname($path)) === dirname($path));
+}
+
+function can_publish_missing()
+{
+    $disabled = array_map('trim', explode(',', (string) ini_get('disable_functions')));
+    return (function_exists('link') && !in_array('link', $disabled, true));
+}
+
+function write_cleaned_file($file_path, $cleaned_content, $expected_sha256)
+{
+    // Stage a complete file in the target directory before publishing it.
+    clearstatcache(true);
+    if (TreeWalk::real(dirname($file_path)) !== dirname($file_path) || (null === $expected_sha256 && !can_publish_missing())) {
+        return (false);
+    }
     $tmp_path = @tempnam(dirname($file_path), basename($file_path) . '.');
     if (false === $tmp_path) {
         return (false);
     }
 
+    if (TreeWalk::real(dirname($tmp_path)) !== dirname($file_path)) {
+        @unlink($tmp_path);
+        return (false);
+    }
     $written = @file_put_contents($tmp_path, $cleaned_content);
     if ($written !== strlen($cleaned_content)) {
         @unlink($tmp_path);
@@ -288,6 +419,17 @@ function write_cleaned_file($file_path, $cleaned_content)
         @chmod($tmp_path, 0644);
     }
 
+    if (TreeWalk::real(dirname($file_path)) !== dirname($file_path) || !mutation_original_matches($file_path, $expected_sha256)) {
+        @unlink($tmp_path);
+        return (false);
+    }
+    if (null === $expected_sha256) {
+        // Atomic publication of a missing file. A concurrently created
+        // target makes link() fail without replacing it.
+        $published = @link($tmp_path, $file_path);
+        @unlink($tmp_path);
+        return ($published);
+    }
     if (!@rename($tmp_path, $file_path)) {
         @unlink($tmp_path);
         return (false);

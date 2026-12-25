@@ -235,11 +235,12 @@ final class Layout
     //////////////
     public static function may_write(Context $ctx)
     {
+        if ($ctx->has('restore')) {
+            // A restoration preview resolves the same allowed package roots.
+            return (true);
+        }
         if ($ctx->has('dryrun')) {
             return (false);
-        }
-        if ($ctx->has('restore')) {
-            return (true);
         }
         foreach (explode(',', Runner::MODES) as $mode) {
             if ($ctx->has($mode)) {

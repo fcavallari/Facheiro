@@ -178,13 +178,39 @@ fi
 ###############
 # Real cleanup: both must leave the same bytes on disk.
 ##############
+quarantine_count() {
+    if [ -d "$1" ]; then
+        find "$1" -type f -name '*.quarantine' | wc -l | tr -d '[:space:]'
+    else
+        printf '0'
+    fi
+}
+
+quarantine_has_original() {
+    [ -d "$1" ] && [ -n "$(find "$1" -type f -name '*.quarantine' -exec cmp -s {} "$2" \; -print)" ]
+}
+
+DEFAULT_CLEANUP_TMP="$WORK/default-cleanup-tmp"
+mkdir "$DEFAULT_CLEANUP_TMP"
 cp -r "$SITE" "$WORK/clean-old"; cp -r "$SITE" "$WORK/clean-new"
 php $OLD_INI "$OLD" "scandirectory=$WORK/clean-old" >/dev/null 2>&1; o_rc=$?
-php "$NEW" "scandirectory=$WORK/clean-new" >/dev/null 2>&1; n_rc=$?
+TMPDIR="$DEFAULT_CLEANUP_TMP" php "$NEW" "scandirectory=$WORK/clean-new" >/dev/null 2>&1; n_rc=$?
 if diff -r "$WORK/clean-old" "$WORK/clean-new" >/dev/null && [ "$o_rc" == "$n_rc" ] && ! grep -q ndsw "$WORK/clean-new/ndsw.js"; then
     PASS=$((PASS+1)); echo "PASS  real cleanup: identical trees, payload removed, exit=$n_rc"
 else
     FAIL=$((FAIL+1)); echo "FAIL  real cleanup differs (old exit=$o_rc new exit=$n_rc)"; diff -r "$WORK/clean-old" "$WORK/clean-new" | head
+fi
+DEFAULT_EVIDENCE="$(find "$DEFAULT_CLEANUP_TMP" -type f -name '*.quarantine' -print)"
+if [ "$(quarantine_count "$DEFAULT_CLEANUP_TMP")" = 1 ] && cmp -s "$DEFAULT_EVIDENCE" "$SITE/ndsw.js" \
+    && php -r 'exit((fileperms($argv[1]) & 0077) || (fileperms(dirname($argv[1])) & 0077) ? 1 : 0);' "$DEFAULT_EVIDENCE"; then
+    PASS=$((PASS+1)); echo "PASS  default cleanup quarantine preserved the original bytes in a private directory"
+else
+    FAIL=$((FAIL+1)); echo "FAIL  default cleanup did not preserve exactly one original"
+fi
+if php "$REPO/tests/quarantine-paths.php"; then
+    PASS=$((PASS+1))
+else
+    FAIL=$((FAIL+1))
 fi
 
 ###############
@@ -434,10 +460,11 @@ php -r '
 $wp = $argv[1]; $sums = $argv[2];
 $extra = "<?php // pristine extra file";
 $hello = md5_file($wp . "/wp-content/plugins/hello-dolly/hello.php");
-file_put_contents($sums . "/plugin-hello-dolly-1.7.2.json", json_encode(array("files" => array("hello.php" => array("md5" => $hello), "sub/extra.php" => array("md5" => md5($extra))))));
-$zip = new ZipArchive(); $zip->open($sums . "/plugin-hello-dolly-1.7.2.zip", ZipArchive::CREATE); $zip->addFromString("hello-dolly/sub/extra.php", $extra); $zip->close();
+file_put_contents($sums . "/plugin-hello-dolly-1.7.2.json", json_encode(array("files" => array("hello.php" => array("md5" => $hello), "sub/deep/extra.php" => array("md5" => md5($extra))))));
+$zip = new ZipArchive(); $zip->open($sums . "/plugin-hello-dolly-1.7.2.zip", ZipArchive::CREATE); $zip->addFromString("hello-dolly/sub/deep/extra.php", $extra); $zip->close();
 ' "$RWP" "$RSUMS"
-sig_check "restore through symlink refused"  2 'RESTORE_FAILED.*resolves outside the package' 'INTEGRITY_RESTORED' scanintegrity=1 restore=1 "checksumdir=$RSUMS" "scandirectory=$RWP"
+sig_check "restore dry run refuses symlink ancestor" 2 'RESTORE_FAILED.*sub/deep/extra\.php.*resolves outside' 'INTEGRITY_RESTORABLE\|INTEGRITY_RESTORED' scanintegrity=1 restore=1 dryrun=1 "checksumdir=$RSUMS" "scandirectory=$RWP"
+sig_check "restore through symlink refused"  2 'RESTORE_FAILED.*sub/deep/extra\.php.*resolves outside' 'INTEGRITY_RESTORED' scanintegrity=1 restore=1 "checksumdir=$RSUMS" "scandirectory=$RWP"
 if [ -z "$(ls -A "$ROUT")" ]; then
     PASS=$((PASS+1)); echo "PASS  restore wrote nothing outside the package"
 else
@@ -466,11 +493,40 @@ file_put_contents($sums . "/plugin-hello-dolly-1.7.2.json", json_encode(array("f
 $zip = new ZipArchive(); $zip->open($sums . "/plugin-hello-dolly-1.7.2.zip", ZipArchive::CREATE);
 $zip->addFromString("hello-dolly/hello.php", $pristine); $zip->addFromString("hello-dolly/inc/a.php", $inc); $zip->addFromString("hello-dolly/deep/er/new.php", $new); $zip->close();
 ' "$PREAL" "$PSUMS"
-sig_check "restore modified file (symlinked plugins)" 3 'INTEGRITY_RESTORED.*inc/a\.php' 'RESTORE_FAILED' scanintegrity=1 restore=1 "quarantinedir=$WORK/positive-quarantine" "checksumdir=$PSUMS" "scandirectory=$PWP"
-if [ -f "$WORK/positive-quarantine/plugin-hello-dolly-1.7.2/inc/a.php.quarantine" ] && [ -f "$PREAL/hello-dolly/deep/er/new.php" ]; then
-    PASS=$((PASS+1)); echo "PASS  restore quarantined the original and created the missing file"
+PQUAR="$WORK/positive-quarantine"
+PMODIFIED="$PREAL/hello-dolly/inc/a.php"
+PMISSING="$PREAL/hello-dolly/deep/er/new.php"
+cp "$PMODIFIED" "$WORK/original-restore-first"
+sig_check "restore quarantine preview" 3 'INTEGRITY_RESTORABLE.*inc/a\.php' 'INTEGRITY_RESTORED\|RESTORE_FAILED' scanintegrity=1 restore=1 dryrun=1 "quarantinedir=$PQUAR" "checksumdir=$PSUMS" "scandirectory=$PWP"
+if [ ! -e "$PQUAR" ] && [ ! -e "$PREAL/hello-dolly/deep" ] && cmp -s "$PMODIFIED" "$WORK/original-restore-first"; then
+    PASS=$((PASS+1)); echo "PASS  restore preview wrote neither files nor quarantine"
 else
-    FAIL=$((FAIL+1)); echo "FAIL  restore left no quarantine copy or no new file"
+    FAIL=$((FAIL+1)); echo "FAIL  restore preview changed the package or quarantine"
+fi
+sig_check "restore modified file (symlinked plugins)" 3 'INTEGRITY_RESTORED.*inc/a\.php' 'RESTORE_FAILED' scanintegrity=1 restore=1 "quarantinedir=$PQUAR" "checksumdir=$PSUMS" "scandirectory=$PWP"
+if [ "$(quarantine_count "$PQUAR")" = 1 ] && quarantine_has_original "$PQUAR" "$WORK/original-restore-first" && [ -f "$PMISSING" ]; then
+    PASS=$((PASS+1)); echo "PASS  restore backed up the modified file and created the missing file without a backup"
+else
+    FAIL=$((FAIL+1)); echo "FAIL  restore did not save exactly the modified original or did not create the missing file"
+fi
+
+printf '<?php // a different original at the same path\n' > "$PMODIFIED"
+cp "$PMODIFIED" "$WORK/original-restore-second"
+BAD_QUAR="$WORK/quarantine-is-a-file"
+printf 'ordinary local notes\n' > "$BAD_QUAR"
+sig_check "restore preview refuses invalid quarantine" 3 'ERROR,RESTORE_FAILED,.*inc/a\.php' 'INTEGRITY_RESTORABLE\|INTEGRITY_RESTORED' scanintegrity=1 restore=1 dryrun=1 "quarantinedir=$BAD_QUAR" "checksumdir=$PSUMS" "scandirectory=$PWP"
+sig_check "restore refuses invalid quarantine" 3 'ERROR,RESTORE_FAILED,.*inc/a\.php' 'INTEGRITY_RESTORED' scanintegrity=1 restore=1 "quarantinedir=$BAD_QUAR" "checksumdir=$PSUMS" "scandirectory=$PWP"
+if cmp -s "$PMODIFIED" "$WORK/original-restore-second" && [ "$(cat "$BAD_QUAR")" = 'ordinary local notes' ]; then
+    PASS=$((PASS+1)); echo "PASS  invalid quarantine left the original and destination untouched"
+else
+    FAIL=$((FAIL+1)); echo "FAIL  restore changed files despite invalid quarantine"
+fi
+sig_check "repeat restore of the same file" 3 'INTEGRITY_RESTORED.*inc/a\.php' 'RESTORE_FAILED' scanintegrity=1 restore=1 "quarantinedir=$PQUAR" "checksumdir=$PSUMS" "scandirectory=$PWP"
+if [ "$(quarantine_count "$PQUAR")" = 2 ] && quarantine_has_original "$PQUAR" "$WORK/original-restore-first" \
+    && quarantine_has_original "$PQUAR" "$WORK/original-restore-second"; then
+    PASS=$((PASS+1)); echo "PASS  repeat restore kept both originals from the same path"
+else
+    FAIL=$((FAIL+1)); echo "FAIL  repeat restore lost an original"
 fi
 sig_check "rescan after restore is clean"      0 'Integrity scan complete: 0 modified, 0 missing' 'INTEGRITY_M' scanintegrity=1 "checksumdir=$PSUMS" "scandirectory=$PWP"
 
@@ -494,9 +550,30 @@ printf '%s%svar between=2;%s\n' "$C_LEGIT" "$C_WQPQ" "$C_WQPQ" > "$CSITE/js/twic
 printf 'var linked=1;\n%s\n' "$C_NDSW" > "$CLINK/shared.js"
 ln -s "$CLINK/shared.js" "$CSITE/js/linked.js"
 linked_before="$(sha256sum "$CLINK/shared.js")"
+CQUAR="$WORK/cleanup-quarantine"
+CREFUSE="$WORK/cleanup-refusal"
+mkdir "$CREFUSE"
+cp "$CLINK/shared.js" "$CREFUSE/refuse.js"
+cp "$CSITE/js/lib.min.js" "$WORK/original-cleanup-lib"
+cp "$CSITE/js/twice-ndsw.js" "$WORK/original-cleanup-ndsw"
+cp "$CSITE/js/twice-wqpq.js" "$WORK/original-cleanup-wqpq"
 sig_check "cleanup: dry run names the symlink" 3 'MALWARE_FOUND.*linked\.js.*symbolic link.*never modified' 'MALWARE_CLEANED\|linked\.js.*dry run' dryrun=1 "scandirectory=$CSITE"
-sig_check "cleanup: dry run lists the others"  3 'MALWARE_FOUND.*lib\.min\.js.*dry run' 'MALWARE_CLEANED' dryrun=1 "scandirectory=$CSITE"
-sig_check "cleanup: symlink reported, kept"    3 'MALWARE_FOUND.*linked\.js.*symbolic link.*never modified' 'MALWARE_CLEANED.*linked\.js' "scandirectory=$CSITE"
+sig_check "cleanup: dry run lists the others"  3 'MALWARE_FOUND.*lib\.min\.js.*dry run' 'MALWARE_CLEANED' dryrun=1 "quarantinedir=$CQUAR" "scandirectory=$CSITE"
+sig_check "cleanup preview refuses invalid quarantine" 2 'ERROR,CLEANUP_FAILED,.*refuse\.js' 'MALWARE_FOUND\|MALWARE_CLEANED' dryrun=1 "quarantinedir=$BAD_QUAR" "scandirectory=$CREFUSE"
+sig_check "cleanup refuses invalid quarantine" 2 'ERROR,CLEANUP_FAILED,.*refuse\.js' 'MALWARE_CLEANED' "quarantinedir=$BAD_QUAR" "scandirectory=$CREFUSE"
+if [ ! -e "$CQUAR" ] && cmp -s "$CREFUSE/refuse.js" "$CLINK/shared.js" && [ "$(cat "$BAD_QUAR")" = 'ordinary local notes' ] \
+    && cmp -s "$CSITE/js/lib.min.js" "$WORK/original-cleanup-lib"; then
+    PASS=$((PASS+1)); echo "PASS  cleanup preview and quarantine refusal left the originals untouched"
+else
+    FAIL=$((FAIL+1)); echo "FAIL  cleanup preview or refusal wrote files"
+fi
+sig_check "cleanup: symlink reported, kept"    3 'MALWARE_FOUND.*linked\.js.*symbolic link.*never modified' 'MALWARE_CLEANED.*linked\.js' "quarantinedir=$CQUAR" "scandirectory=$CSITE"
+if [ "$(quarantine_count "$CQUAR")" = 3 ] && quarantine_has_original "$CQUAR" "$WORK/original-cleanup-lib" \
+    && quarantine_has_original "$CQUAR" "$WORK/original-cleanup-ndsw" && quarantine_has_original "$CQUAR" "$WORK/original-cleanup-wqpq"; then
+    PASS=$((PASS+1)); echo "PASS  cleanup quarantined the exact original bytes of each changed file"
+else
+    FAIL=$((FAIL+1)); echo "FAIL  cleanup quarantine did not retain all original files"
+fi
 if [ "$(cat "$CSITE/js/lib.min.js")" == "$C_LEGIT;" ] \
     && [ "$(cat "$CSITE/js/twice-ndsw.js")" == "$(printf 'var first=1;\n\nvar between=2;\n\nvar last=3;')" ] \
     && [ "$(cat "$CSITE/js/twice-wqpq.js")" == "$C_LEGIT;var between=2;;" ]; then
@@ -510,7 +587,7 @@ else
     FAIL=$((FAIL+1)); echo "FAIL  cleanup replaced the symbolic link or wrote through it"
 fi
 sig_check "cleanup: rescan finds only the link" 3 'MALWARE_FOUND.*linked\.js' 'lib\.min\.js\|twice-' dryrun=1 "scandirectory=$CSITE"
-sig_check "cleanup: the link target is cleaned" 3 'MALWARE_CLEANED.*shared\.js' 'CLEANUP_FAILED' "scandirectory=$CLINK"
+sig_check "cleanup: the link target is cleaned" 3 'MALWARE_CLEANED.*shared\.js' 'CLEANUP_FAILED' "quarantinedir=$CQUAR" "scandirectory=$CLINK"
 
 ###############
 # "Clean" must mean "looked" (new rules, no old-script counterpart).
