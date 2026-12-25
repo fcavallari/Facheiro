@@ -203,6 +203,34 @@ fi
 sig_check "custom signature matches empty"  1 'empty' '' dryrun=1 "signatures=$WORK/sigs-bad.json" "scandirectory=$SIGSITE"
 sig_check "custom signature file missing"   1 'sigs-nope' '' dryrun=1 "signatures=$WORK/sigs-nope.json" "scandirectory=$SIGSITE"
 
+RANK="$WORK/signature-rank"
+mkdir "$RANK"
+printf '<?php /* rank-marker */\n' > "$RANK/rank.php"
+cat > "$WORK/sigs-rank.json" <<'JSON'
+{"signatures":[
+    {"id":"rank-low","target":"file","severity":"LOW","match":[{"string":"rank-marker"}]},
+    {"id":"rank-top","target":"file","severity":"HIGH","match":[{"string":"rank-marker"}]},
+    {"id":"rank-later","target":"file","severity":"HIGH","match":[{"string":"rank-marker"}]}
+]}
+JSON
+sig_check "highest custom severity wins; ties keep order" 3 'HIGH,SIGNATURE_MATCH,.*rank\.php,custom\.rank-top' 'custom\.rank-low\|custom\.rank-later' dryrun=1 "signatures=$WORK/sigs-rank.json" "scandirectory=$RANK"
+
+RAW="$WORK/signature-raw"
+mkdir "$RAW"
+cp "$REPO/tests/fixtures/detection/pos--php_tiny_dynamic_call.php.txt" "$RAW/raw.php"
+printf '%s\n' '{"signatures":[{"id":"rank-custom","target":"file","severity":"HIGH","match":[{"string":"<?php"}]}]}' > "$WORK/sigs-raw.json"
+sig_check "custom HIGH wins over raw built-in MEDIUM" 3 'HIGH,SIGNATURE_MATCH,.*raw\.php,custom\.rank-custom' 'MALWARE_FOUND' dryrun=1 "signatures=$WORK/sigs-raw.json" "scandirectory=$RAW"
+printf '%s\n' '{"signatures":[{"id":"rank-custom","target":"file","severity":"MEDIUM","match":[{"string":"<?php"}]}]}' > "$WORK/sigs-raw.json"
+sig_check "raw built-in wins over equal custom severity" 2 'MEDIUM,MALWARE_FOUND,.*raw\.php,php_tiny_dynamic_call:' 'SIGNATURE_MATCH\|after joining split strings' dryrun=1 "signatures=$WORK/sigs-raw.json" "scandirectory=$RAW"
+
+SPLIT="$WORK/signature-split"
+mkdir "$SPLIT"
+cp "$REPO/tests/fixtures/detection/pos--php_variable_function_name--split.php.txt" "$SPLIT/split.php"
+for level in LOW HIGH; do
+    printf '{"signatures":[{"id":"rank-raw","target":"file","severity":"%s","match":[{"string":"<?php"}]}]}\n' "$level" > "$WORK/sigs-split.json"
+    sig_check "normalized built-in wins over custom $level" 3 'HIGH,MALWARE_FOUND,.*split\.php,php_variable_function_name: .*after joining split strings' 'SIGNATURE_MATCH' dryrun=1 "signatures=$WORK/sigs-split.json" "scandirectory=$SPLIT"
+done
+
 ###############
 # Files the signature scan cannot check are findings, never a silent skip
 # (new rule, no old-script counterpart). A JavaScript bundle over the size
@@ -243,7 +271,8 @@ NORMALIZE="$WORK/normalize-coverage"
 mkdir "$NORMALIZE"
 { printf '<?php /*'; head -c 1200 /dev/zero | tr '\0' 'a'; printf '*/\n'; } > "$NORMALIZE/comment.php"
 out="$(php -d pcre.jit=0 -d pcre.backtrack_limit=100 "$NEW" dryrun=1 coverage=1 format=json "scandirectory=$NORMALIZE" 2>/dev/null)"; rc=$?
-if [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '"scan":"coverage_signatures".*"checked":0.*"complete":false.*"regex_incomplete":1'; then
+if [ "$rc" = 2 ] && printf '%s\n' "$out" | grep -q '"severity":"ERROR","type":"SIGNATURE_ERROR".*comment\.php' \
+    && printf '%s\n' "$out" | grep -q '"scan":"coverage_signatures".*"checked":0.*"complete":false.*"regex_incomplete":1'; then
     PASS=$((PASS+1)); echo "PASS  coverage reports normalization interrupted by PCRE"
 else
     FAIL=$((FAIL+1)); echo "FAIL  normalization coverage: $out"
@@ -289,6 +318,22 @@ JSON
 php -r 'echo "<?php\n\$x = " . str_repeat("chr(101).", 60000) . "chr(59);\n";' > "$LONGCHR/one-line.php"
 sig_check "regex engine error is ERROR"     2 'ERROR,SIGNATURE_ERROR,.*heavy\.php,.*custom\.heavy' 'SIGNATURE_MATCH' dryrun=1 "signatures=$WORK/sigs-heavy.json" "scandirectory=$REGEX"
 sig_check "regex engine error json event"   2 '"type":"SIGNATURE_ERROR"' '' dryrun=1 format=json "signatures=$WORK/sigs-heavy.json" "scandirectory=$REGEX"
+cat > "$WORK/sigs-heavy-rank.json" <<'JSON'
+{"signatures":[
+    {"id":"heavy-before","target":"file","severity":"LOW","match":[{"string":"backtrack_me"},{"regex":"/(?:a+)+$/"}]},
+    {"id":"heavy-winner","target":"file","severity":"HIGH","match":[{"string":"backtrack_me"}]},
+    {"id":"heavy-after","target":"file","severity":"LOW","match":[{"string":"backtrack_me"},{"regex":"/(?:a+)+$/"}]}
+]}
+JSON
+out="$(cd "$WORK" && php "$NEW" dryrun=1 "signatures=$WORK/sigs-heavy-rank.json" "scandirectory=$REGEX" 2>/dev/null)"; rc=$?
+if [ "$rc" = 3 ] && [ "$(printf '%s\n' "$out" | grep -c ',SIGNATURE_MATCH,.*heavy\.php,')" = 1 ] \
+    && printf '%s\n' "$out" | grep -q 'HIGH,SIGNATURE_MATCH,.*heavy\.php,custom\.heavy-winner' \
+    && printf '%s\n' "$out" | grep -q 'ERROR,SIGNATURE_ERROR,.*heavy\.php,.*custom\.heavy-before' \
+    && printf '%s\n' "$out" | grep -q 'ERROR,SIGNATURE_ERROR,.*heavy\.php,.*custom\.heavy-after'; then
+    PASS=$((PASS+1)); echo "PASS  regex failures on both sides of a HIGH winner are reported"
+else
+    FAIL=$((FAIL+1)); echo "FAIL  regex errors with a HIGH winner (exit=$rc): $out"
+fi
 sig_check "long one-line chr chain"         2 'MALWARE_FOUND,.*one-line\.php,php_chr_chain' 'SIGNATURE_ERROR' dryrun=1 "scandirectory=$LONGCHR"
 # The WordPress-guard check of the looser upload rule reads the whole file:
 # a 1.9 MB file with the uploader at the very end must still be caught.

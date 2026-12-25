@@ -236,9 +236,7 @@ final class Signatures
 
     public static function cleanup()
     {
-        // Order matters: the first signature that matches a file wins, so
-        // the ones that can clean come first, then the built-in detection
-        // set (strongest evidence first), then the custom set.
+        // The complete file signature set for linting.
         return array_merge(self::builtin_cleanup(), self::builtin_detection(), self::$custom['cleanup']);
     }
 
@@ -669,30 +667,34 @@ final class Signatures
     }
 
     ////////////////
-    // The second look the detection set gets at a file nothing matched:
+    // The second look for detection rules that missed the raw bytes:
     // the cheap normalisation Manul, AMWScan and Shell Detector do before
     // matching. Block comments go (eval/**/(), letters, digits and path
     // characters written as \xNN or octal escapes are decoded, and string
     // fragments joined with "." are glued ('ev'.'al' becomes 'eval').
-    // The result is only matched, never written anywhere; a failing regex
-    // returns the input unchanged, so the second look is simply skipped.
+    // The result is only matched. Record the first regex failure even
+    // when a partially normalized buffer remains available.
     //////////////
-    public static function normalize_code($buffer, &$complete = null)
+    public static function normalize_code($buffer, &$complete = null, &$error = null)
     {
         $complete = false;
+        $error = 0;
         // Block comments, then line comments that start a line or follow
         // code punctuation ('php://input' and '#fff' inside strings stay;
         // PHP 8 attributes #[...] are not comments).
         $out = preg_replace(array('~/\*.{0,4096}?\*/~s', '~(?<=^|[\s;{}()])(?://|#(?!\[))[^\r\n]{0,4096}~m'), '', $buffer);
         if (null === $out) {
+            $error = preg_last_error();
             return ($buffer);
         }
         $decoded = preg_replace_callback('~\\\\(?:x([0-9a-f]{2})|([0-7]{2,3}))~i', array(__CLASS__, 'decode_escape'), $out);
         if (null === $decoded) {
+            $error = preg_last_error();
             return ($buffer);
         }
         $joined = preg_replace('~[\'"]\s*\.\s*[\'"]~', '', $decoded);
         if (null === $joined) {
+            $error = preg_last_error();
             return ($buffer);
         }
         // $f = 'ev'; $f .= 'al'; becomes $f = 'eval'; (a bounded number of
@@ -702,6 +704,7 @@ final class Signatures
             $glued = preg_replace('~(\$[\w\x80-\xff]{1,40})\s*=\s*([\'"])((?:(?!\2)[^\\\\]){0,400}+)\2\s*;\s*\1\s*\.=\s*\2~', '$1 = $2$3', $joined);
             if (null === $glued) {
                 // Keep the existing partial result for matching.
+                $error = preg_last_error();
                 $complete = false;
                 break;
             }
@@ -712,7 +715,10 @@ final class Signatures
         }
         // ${"_POST"} (once the split string is joined) is $_POST.
         $named = preg_replace('~(\$)\{\s*[\'"](_(?:GET|POST|REQUEST|COOKIE|SERVER|FILES))[\'"]\s*\}~', '$1$2', $joined);
-        $complete = $complete && null !== $named;
+        if ($complete && null === $named) {
+            $error = preg_last_error();
+            $complete = false;
+        }
         return ((null === $named) ? $buffer : $named);
     }
 

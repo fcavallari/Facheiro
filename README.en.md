@@ -81,7 +81,7 @@ php bin/facheiro.php dryrun=1 scandirectory=/path/to/site        # preview the s
 
 In the standalone CLI the signature cleanup is the default mode: with no mode option the script modifies files, and `dryrun=1` is the switch that makes it report-only. **Always back up before cleaning.**
 
-The dashboard and recovery mode show coverage by stage. In the CLI, use `coverage=1` or `--coverage` in WP-CLI. With `format=json`, each finished stage emits a `coverage_*` summary with its unit, selected, checked and omitted counts, and reasons for gaps. Treat an empty selection or a missing expected summary as inconclusive. Exit codes still reflect severity. Signature coverage concerns selected files and processing up to the first confirmed signature.
+The dashboard and recovery mode show coverage by stage. In the CLI, use `coverage=1` or `--coverage` in WP-CLI. With `format=json`, each finished stage emits a `coverage_*` summary with its unit, selected, checked and omitted counts, and reasons for gaps. Treat an empty selection or a missing expected summary as inconclusive. Exit codes still reflect severity. Signature coverage counts selected files whose applicable checks ran, including built-in detection on normalized code.
 
 A clean scan is not proof of a clean site: Facheiro finds and removes *known* malware and reports common backdoor shapes. See the [limitations](https://github.com/fcavallari/Facheiro/wiki/Limitations).
 
