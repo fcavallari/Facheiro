@@ -81,8 +81,8 @@ Up to 200 custom signatures per site. Changes apply from the **next** scan.
 
 - **Which files:** files under the WordPress folder whose extension is one of `php`, `php3`–`php8`, `phtml`, `pht`, `phps`, `inc`, `js`, `css`, `htm`, `html`, `shtml`, `tpl`, `tmpl`, `asp`, `aspx`, `asa`, `cfm`, `cgi`, `pl`, `py`, `sh`, `conf`, `cron`, `local`, `mod`, `sct`, `ejl`, `cin`, `izo`. The Facheiro plugin folder itself is never scanned (its own signature strings would match).
 - **Size:** files over **2 MB** are not read. Each one is reported as `FILE_TOO_LARGE` instead (`ERROR` for PHP, `INFO` otherwise), so you can see what was not checked.
-- **Content:** the whole file as raw bytes. Nothing is decoded first: a rule sees `eval(base64_decode(...))` as written, not what the base64 contains. (The built-in detection set gets a second look at files nothing matched, with comments removed, `'ev'.'al'`-style fragments joined and letter escapes decoded; custom signatures always see the raw bytes.)
-- **One finding per file:** signatures are tried in order, built-in first (the cleanup signatures, then the built-in detection set), and the **first one that matches wins**. If a built-in signature already catches a file, your custom one does not report it again. Built-in detection goes first on purpose: a custom rule, even a mistaken one, can never re-label a file the built-ins call HIGH.
+- **Content:** the whole file as raw bytes. Nothing is decoded first: a rule sees `eval(base64_decode(...))` as written, not what the base64 contains. (The built-in detection set gets a second look for rules that did not match the raw bytes, with comments removed, `'ev'.'al'`-style fragments joined and letter escapes decoded; custom signatures always see the raw bytes.)
+- **Signature precedence.** The highest-severity match determines the action for each file. Cleanup matches rank as HIGH. At equal severity the order is built-in cleanup, built-in detection on raw bytes, built-in detection on normalized code, then custom detection on raw bytes. Within each group, the first rule wins a tie. Regex failures encountered during matching or normalization are reported separately as `SIGNATURE_ERROR`, even when the file has a match.
 - **Finding:** `SIGNATURE_MATCH` with your severity, the file path, and `custom.<name>: <description> (custom signature, report only)`.
 - **Other extensions:** malware sometimes hides PHP in a file named `.ico` or `.png` and includes it from elsewhere. The admin scan does not read those; the command-line scanner does with `allfiles=1` (see [section 7](#7-testing)). The `include` line that loads them is usually in a scanned file, so a rule on that line works everywhere.
 
@@ -347,7 +347,7 @@ Conditions:  text: wp_sess_k
 Description: Backdoor that runs PHP sent in the wp_sess_k cookie
 ```
 
-As written, this one-line sample is also caught by built-in detection (`MEDIUM,MALWARE_FOUND,…,php_tiny_dynamic_call`), which goes first. The custom signature is what names the copies the built-ins miss, such as the same code padded inside a larger file.
+Built-in detection also matches this one-line sample as MEDIUM. The custom signature wins because it is HIGH. It also identifies copies padded inside a larger file.
 
 ### A JavaScript injection appended to theme files
 
@@ -414,7 +414,7 @@ Description: Script in post content that redirects visitors coming from search e
 
 - The scan started before you saved: changes apply from the next scan.
 - The signature is disabled.
-- A built-in signature matched the same file first ([one finding per file](#files-file)): look for a `MALWARE_FOUND` finding on it.
+- Another signature may have won on severity or tie order. Look for a finding on the same path and check the [signature precedence rules](#files-file).
 - The file's extension is not scanned, or it is over 2 MB and reported as `FILE_TOO_LARGE` ([section 4](#4-what-each-target-sees)).
 - The regex engine gave up on that file: the scan reports `SIGNATURE_ERROR` naming your signature and the limit it hit. Nested repeats (`(a+)+`, `(\w+\s?)*`) and long unbounded runs (`.*` across a big one-line file) are the usual cause. Bound the repeats (`{0,200}`) or make them possessive (`++`, `*+`).
 - The file was marked as a false positive and has not changed since: look under **False positives**.

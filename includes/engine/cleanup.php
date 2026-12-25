@@ -213,43 +213,57 @@ class SignatureScanner extends Scanner
 
     private function cleanup($file_buffer, $file_path)
     {
-        // Signatures whose regex the engine could not finish on this file.
         $failed = array();
         self::take_regex_error();
 
-        // First confirmed signature wins: apply its action, then stop.
-        foreach (Signatures::cleanup() as $signature_name => $signature) {
-            $matched = self::signature_matches($file_buffer, $signature);
-            $error = self::take_regex_error();
-            if (0 !== $error) {
-                $failed[$signature_name] = $error;
-            }
-            if ($matched) {
-                $this->apply_action($file_buffer, $file_path, $signature_name, $signature['action']);
-                return (array() === $failed);
+        // Order breaks severity ties. Only built-in detection rules can
+        // match normalized bytes. Cleanup and custom rules use the original.
+        $detection = Signatures::builtin_detection();
+        $raw = self::matching_actions(Signatures::builtin_cleanup() + $detection, $file_buffer, $failed);
+        $normalized = Signatures::normalize_code($file_buffer, $normalization_complete, $normalization_error);
+        if (!$normalization_complete) {
+            $failed['code normalization'] = $normalization_error;
+        }
+        $decoded = $normalized === $file_buffer ? array()
+            : self::matching_actions(array_diff_key($detection, $raw), $normalized, $failed);
+        $custom = Signatures::custom();
+        $matches = $raw + $decoded + self::matching_actions($custom['cleanup'], $file_buffer, $failed);
+
+        $priorities = array('LOW' => 1, 'MEDIUM' => 2, 'HIGH' => 3);
+        $winner = null;
+        $best = 0;
+        foreach ($matches as $name => $action) {
+            $severity = isset($action['detect']) ? $action['detect'] : (isset($action['report']) ? $action['report'] : 'HIGH');
+            if ($priorities[$severity] > $best) {
+                $winner = $name;
+                $best = $priorities[$severity];
             }
         }
 
-        // Nothing matched the raw bytes: the built-in detection set gets a
-        // second look with split strings joined and escapes decoded. Report
-        // only, like the rest of that set; custom signatures see raw bytes,
-        // as documented.
-        $normalized = Signatures::normalize_code($file_buffer, $normalization_complete);
-        if ($normalized !== $file_buffer) {
-            foreach (Signatures::builtin_detection() as $signature_name => $signature) {
-                $matched = self::signature_matches($normalized, $signature);
-                $error = self::take_regex_error();
-                if (0 !== $error && !isset($failed[$signature_name])) {
-                    $failed[$signature_name] = $error;
-                }
-                if ($matched) {
-                    $this->report_detection($file_path, $signature_name, $signature['action'], ' after joining split strings and decoding escapes');
-                    return ($normalization_complete && array() === $failed);
-                }
+        if (null !== $winner) {
+            if (isset($decoded[$winner])) {
+                $this->report_detection($file_path, $winner, $decoded[$winner], ' after joining split strings and decoding escapes');
+            } else {
+                $this->apply_action($file_buffer, $file_path, $winner, $matches[$winner]);
             }
         }
         $this->report_regex_errors($file_path, $failed);
-        return ($normalization_complete && array() === $failed);
+        return (array() === $failed);
+    }
+
+    private static function matching_actions(array $signatures, $buffer, array &$failed)
+    {
+        $actions = array();
+        foreach ($signatures as $name => $signature) {
+            if (self::signature_matches($buffer, $signature)) {
+                $actions[$name] = $signature['action'];
+            }
+            $error = self::take_regex_error();
+            if (0 !== $error && !isset($failed[$name])) {
+                $failed[$name] = $error;
+            }
+        }
+        return ($actions);
     }
 
     private function report_regex_errors($file_path, array $failed)
@@ -266,7 +280,7 @@ class SignatureScanner extends Scanner
         foreach ($failed as $signature_name => $error) {
             $parts[] = $signature_name . ' (' . self::regex_error_text($error) . ')';
         }
-        $this->report('ERROR', 'SIGNATURE_ERROR', $file_path, 'the regex engine gave up on ' . implode(', ', $parts) . ': this file was NOT checked by those signatures - review it by hand');
+        $this->report('ERROR', 'SIGNATURE_ERROR', $file_path, 'the regex engine gave up on ' . implode(', ', $parts) . ': one or more checks did not complete - review the file by hand');
     }
 
     private static function regex_error_text($error)
