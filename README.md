@@ -81,6 +81,8 @@ php bin/facheiro.php dryrun=1 scandirectory=/path/to/site        # simula a limp
 
 Na CLI independente a limpeza por assinaturas é o modo padrão: sem nenhuma opção de modo o script modifica arquivos, e `dryrun=1` é a chave que o torna só de relatório. **Sempre faça um backup antes de limpar.**
 
+A limpeza e a restauração preservam cada original em um diretório privado exclusivo antes de alterar o arquivo. O achado inclui o caminho da cópia. A quarentena padrão fica sob o diretório temporário do sistema. Para retenção, use `quarantinedir=/caminho` ou `--quarantine-dir=/caminho` no WP-CLI e escolha um local persistente fora dos diretórios varridos e da raiz pública. A simulação valida os caminhos e a possibilidade de preservar o original sem criar arquivos de evidência.
+
 O painel e o modo de recuperação exibem a cobertura por etapa. Na CLI, use `coverage=1` ou `--coverage` no WP-CLI. Com `format=json`, cada etapa concluída emite um resumo `coverage_*` com a unidade, os totais selecionados, verificados e omitidos e os motivos das lacunas. Uma seleção vazia ou um resumo esperado ausente exige revisão. O código de saída continua indicando a severidade. A cobertura de assinaturas conta os arquivos selecionados cujas verificações aplicáveis foram executadas, incluindo a detecção interna em código normalizado.
 
 Uma varredura limpa não prova que o site está limpo: o Facheiro encontra e remove malware *conhecido* e relata os formatos comuns de backdoor. Veja as [limitações](https://github.com/fcavallari/Facheiro/wiki/Limitações).

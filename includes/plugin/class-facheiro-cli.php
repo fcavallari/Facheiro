@@ -70,6 +70,9 @@ class Facheiro_CLI
      * [--dryrun]
      * : Report what would be cleaned without writing any file.
      *
+     * [--quarantine-dir=<path>]
+     * : Keep original files here before cleanup. Defaults to private storage under the system temp folder.
+     *
      * [--allfiles]
      * : Scan every file, not just known-risky extensions.
      *
@@ -94,6 +97,7 @@ class Facheiro_CLI
         }
         $this->copy_flag($assoc_args, 'dryrun', $options, 'dryrun');
         $this->copy_flag($assoc_args, 'allfiles', $options, 'allfiles');
+        $this->copy_option($assoc_args, 'quarantine-dir', $options, 'quarantinedir');
         $this->run($options, 'signatures', $assoc_args);
     }
 
@@ -127,7 +131,7 @@ class Facheiro_CLI
      * : With --restore: report what would be restored without writing.
      *
      * [--quarantine-dir=<path>]
-     * : With --restore: copy each original aside (as *.quarantine) before overwriting. Keep it outside the webroot.
+     * : With --restore: keep originals here before replacing them. Defaults to private storage under the system temp folder.
      *
      * [--checksum-dir=<path>]
      * : Pre-downloaded manifests/packages instead of the network.

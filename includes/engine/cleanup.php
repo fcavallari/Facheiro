@@ -19,6 +19,7 @@ class SignatureScanner extends Scanner
     const CHUNK_FILES = 200;
 
     private $scan_dir;
+    private $protected_roots;
 
     public function __construct(Context $ctx, $scan_dir)
     {
@@ -403,55 +404,8 @@ class SignatureScanner extends Scanner
 
     private function apply_action($file_buffer, $file_path, $signature_name, $action)
     {
-        $dryrun = $this->ctx->has('dryrun');
-
-        ///////////////
-        // A symbolic link is never written through or replaced. The rename
-        // in write_cleaned_file() would swap the link for a regular file and
-        // leave the real, still infected file where it is; writing to the
-        // target instead would let a link planted by the web user point a
-        // more privileged operator's cleanup at any file. Report it and let
-        // the operator scan the folder the target lives in. Said the same
-        // way in a dry run, which must predict what the real run does.
-        //////////////
-        if ((isset($action['remove_regex']) || isset($action['delete_file'])) && is_link($file_path)) {
-            $target = @realpath($file_path);
-            $this->report('HIGH', 'MALWARE_FOUND', $file_path, $signature_name . ' (symbolic link' . (false === $target ? '' : ' to ' . $target) . ': never modified, clean the file it points to)');
-            return;
-        }
-
-        if (isset($action['remove_regex'])) {
-            // $file_buffer already holds the whole file: files larger than
-            // the read cap are reported as FILE_TOO_LARGE, never scanned.
-            $cleared_file = self::remove_matches($file_buffer, $action);
-            if ($cleared_file === null || (strlen($file_buffer) === strlen($cleared_file))) {
-                $this->report('ERROR', 'CLEANUP_FAILED', $file_path, $signature_name . ': cleanup regex removed nothing: ' . $action['remove_regex']);
-                return;
-            }
-            // Dry run: the cleanup regex was applied and verified to change
-            // the file, but nothing is written or deleted.
-            if ($dryrun) {
-                $this->report('HIGH', 'MALWARE_FOUND', $file_path, $signature_name . ' (dry run: file not modified)');
-                return;
-            }
-            if (!write_cleaned_file($file_path, $cleared_file)) {
-                $this->report('ERROR', 'CLEANUP_FAILED', $file_path, $signature_name . ': could not write cleaned file');
-                return;
-            }
-            $this->report('HIGH', 'MALWARE_CLEANED', $file_path, $signature_name);
-            return;
-        }
-
-        if (isset($action['delete_file'])) {
-            if ($dryrun) {
-                $this->report('HIGH', 'MALWARE_FOUND', $file_path, $signature_name . ' (dry run: file not deleted)');
-                return;
-            }
-            if (false === @unlink($file_path)) {
-                $this->report('ERROR', 'CLEANUP_FAILED', $file_path, $signature_name . ': could not delete file');
-                return;
-            }
-            $this->report('HIGH', 'MALWARE_CLEANED', $file_path, $signature_name . ' (file deleted)');
+        if (isset($action['remove_regex']) || isset($action['delete_file'])) {
+            $this->clean_original($file_buffer, $file_path, $signature_name, $action);
             return;
         }
 
@@ -472,4 +426,77 @@ class SignatureScanner extends Scanner
 
         $this->report('ERROR', 'CLEANUP_FAILED', $file_path, 'unknown action for signature ' . $signature_name);
     }
+    private function clean_original($file_buffer, $file_path, $signature_name, array $action)
+    {
+        // A known signature on a leaf symlink is still a finding in both
+        // modes. Neither mode plans to mutate the link or write through it.
+        clearstatcache(true);
+        if (is_link($file_path)) {
+            $target = @realpath($file_path);
+            $this->report('HIGH', 'MALWARE_FOUND', $file_path, $signature_name . ' (symbolic link'
+                . (false === $target ? '' : ' to ' . $target) . ': never modified, clean the file it points to)');
+            return;
+        }
+
+        $delete = isset($action['delete_file']);
+        $cleaned = $delete ? null : self::remove_matches($file_buffer, $action);
+        if (!$delete && (null === $cleaned || strlen($file_buffer) === strlen($cleaned))) {
+            $this->report('ERROR', 'CLEANUP_FAILED', $file_path, $signature_name . ': cleanup regex removed nothing: ' . $action['remove_regex']);
+            return;
+        }
+
+        $preview = $delete ? ' (dry run: file not deleted)' : ' (dry run: file not modified)';
+        if ($this->ctx->has('scanall')) {
+            // A full site scan reports detections. The explicit cleanup
+            // preview also checks whether it can perform the mutation.
+            $this->report('HIGH', 'MALWARE_FOUND', $file_path, $signature_name . $preview);
+            return;
+        }
+
+        $dryrun = $this->ctx->has('dryrun');
+        // A standalone preview can scan more paths for evidence, but it
+        // must only propose changes the corresponding cleanup would allow.
+        $write_ctx = $dryrun ? $this->ctx->with(array(), array('dryrun')) : $this->ctx;
+        list($target, $error) = mutation_target($file_path, scan_roots($write_ctx, $this->scan_dir), false);
+        if (null !== $error) {
+            $this->report('HIGH', 'MALWARE_FOUND', $file_path, $signature_name . ' (cleanup refused: ' . $error . ')');
+            return;
+        }
+
+        $expected = hash('sha256', $file_buffer);
+        if (!mutation_original_matches($target, $expected)) {
+            $this->report('ERROR', 'CLEANUP_FAILED', $file_path, $signature_name . ': the original changed or could not be read');
+            return;
+        }
+        if (null === $this->protected_roots) {
+            $this->protected_roots = quarantine_roots($this->ctx, $this->scan_dir);
+        }
+        list($destination, $error) = Quarantine::destination($this->ctx, $this->protected_roots);
+        if (null !== $error) {
+            $this->report('ERROR', 'CLEANUP_FAILED', $file_path, $signature_name . ': ' . $error);
+            return;
+        }
+
+        if ($dryrun) {
+            $this->report('HIGH', 'MALWARE_FOUND', $file_path, $signature_name . $preview);
+            return;
+        }
+
+        list($evidence, $error) = Quarantine::preserve($destination, $target, $expected, $this->protected_roots);
+        if (null !== $error) {
+            $this->report('ERROR', 'CLEANUP_FAILED', $file_path, $signature_name . ': ' . $error);
+            return;
+        }
+        $context = array('original saved to ' . $evidence);
+        $changed = $delete
+            ? TreeWalk::real(dirname($target)) === dirname($target) && mutation_original_matches($target, $expected) && @unlink($target)
+            : write_cleaned_file($target, $cleaned, $expected);
+        if (!$changed) {
+            $detail = $delete ? 'could not delete the original file' : 'could not write the cleaned file';
+            $this->report('ERROR', 'CLEANUP_FAILED', $file_path, $signature_name . ': ' . $detail, $context);
+            return;
+        }
+        $this->report('HIGH', 'MALWARE_CLEANED', $file_path, $signature_name . ($delete ? ' (file deleted)' : ''), $context);
+    }
+
 }

@@ -81,6 +81,8 @@ php bin/facheiro.php dryrun=1 scandirectory=/path/to/site        # preview the s
 
 In the standalone CLI the signature cleanup is the default mode: with no mode option the script modifies files, and `dryrun=1` is the switch that makes it report-only. **Always back up before cleaning.**
 
+Cleanup and restore preserve each original in a unique private directory before changing the file. The finding includes the copy’s path. The default quarantine is under the system temp folder. For retention, use `quarantinedir=/path` or `--quarantine-dir=/path` in WP-CLI and choose persistent storage outside scan roots and webroots. A dry run validates paths and whether the original can be preserved without creating evidence files.
+
 The dashboard and recovery mode show coverage by stage. In the CLI, use `coverage=1` or `--coverage` in WP-CLI. With `format=json`, each finished stage emits a `coverage_*` summary with its unit, selected, checked and omitted counts, and reasons for gaps. Treat an empty selection or a missing expected summary as inconclusive. Exit codes still reflect severity. Signature coverage counts selected files whose applicable checks ran, including built-in detection on normalized code.
 
 A clean scan is not proof of a clean site: Facheiro finds and removes *known* malware and reports common backdoor shapes. See the [limitations](https://github.com/fcavallari/Facheiro/wiki/Limitations).
