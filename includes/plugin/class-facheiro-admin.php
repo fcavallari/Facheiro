@@ -806,6 +806,63 @@ final class Facheiro_Admin
         <?php
     }
 
+    private static function render_coverage(array $job)
+    {
+        $stages = $job['stages'] ?? array();
+        $stage_index = $job['stage_index'] ?? count($stages);
+        ?>
+        <div class="facheiro-card" id="facheiro-coverage">
+            <div class="facheiro-card-head"><h2><?php esc_html_e('Cobertura da varredura', 'facheiro'); ?></h2></div>
+            <ul>
+                <?php foreach ($stages as $index => $stage) : ?>
+                    <?php
+                    $scan = Facheiro\Engine\Runner::coverage_stage_name($stage);
+                    $coverage = $job['summaries']['coverage_' . $scan] ?? null;
+                    $label = 'correlate' === $stage ? __('Correlação com arquivos', 'facheiro') : Facheiro_Plugin::stage_label($stage);
+                    ?>
+                    <li data-stage="<?php echo esc_attr($stage); ?>">
+                        <strong><?php echo esc_html($label); ?></strong> &mdash;
+                        <?php
+                        if (null === $coverage) {
+                            echo $index < $stage_index ? esc_html__('Resumo indisponível', 'facheiro') : esc_html__('Etapa não concluída', 'facheiro');
+                        } else {
+                            self::render_coverage_counts($coverage);
+                        }
+                        ?>
+                    </li>
+                <?php endforeach; ?>
+            </ul>
+            <?php if (!in_array('logs', $stages, true)) : ?>
+                <p data-stage="logs"><?php esc_html_e('Logs de acesso não incluídos nesta varredura.', 'facheiro'); ?></p>
+            <?php endif; ?>
+        </div>
+        <?php
+    }
+
+    private static function render_coverage_counts(array $coverage)
+    {
+        $status = $coverage['complete'] ? __('Completa', 'facheiro') : __('Incompleta', 'facheiro');
+        printf(
+            /* translators: 1: coverage status, 2: checked count, 3: selected count, 4: unit, 5: omitted count */
+            esc_html__('%1$s · %2$d de %3$d verificados (%4$s), %5$d sem verificação.', 'facheiro'),
+            esc_html($status),
+            (int) $coverage['checked'],
+            (int) $coverage['selected'],
+            esc_html($coverage['unit']),
+            (int) $coverage['omitted']
+        );
+        foreach (array('reasons' => __('Motivos', 'facheiro'), 'metrics' => __('Métricas', 'facheiro')) as $key => $label) {
+            if (empty($coverage[$key])) {
+                continue;
+            }
+            $items = array();
+            foreach ($coverage[$key] as $name => $count) {
+                $items[] = str_replace('_', ' ', $name) . ' (' . (int) $count . ')';
+            }
+            echo '<br><span class="description">' . esc_html($label . ' — ' . implode(', ', $items)) . '</span>';
+        }
+    }
+
     private static function status_payload($job)
     {
         if (null === $job) {
@@ -1316,6 +1373,7 @@ final class Facheiro_Admin
             </div>
 
             <?php if (null !== $job) : ?>
+            <?php self::render_coverage($job); ?>
             <div class="facheiro-card facheiro-findings">
                 <div class="facheiro-card-head">
                     <h2><?php esc_html_e('Achados', 'facheiro'); ?> <?php self::help_button('facheiro-help-findings'); ?></h2>

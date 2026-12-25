@@ -53,6 +53,14 @@ const logPath = process.env.FACHEIRO_LOG || '';
 
 	const status = await page.textContent('.facheiro-last');
 	console.log('status line:', status.trim().replace(/\s+/g, ' '));
+	const coverage = page.locator('#facheiro-coverage');
+	const signatureCoverage = await coverage.locator('[data-stage="signatures"]').textContent();
+	if (!/\d+ (?:of|de) \d+ (?:checked|verificados)/.test(signatureCoverage)) {
+		throw new Error('Signature coverage did not show checked and selected counts after reloading');
+	}
+	if (!logPath && await coverage.locator('p[data-stage="logs"]').count() !== 1) {
+		throw new Error('Coverage did not show that access logs were outside the scope of the scan');
+	}
 
 	const counts = await page.$$eval('.facheiro-filters li', (items) => items.map((li) => li.textContent.trim().replace(/\s+/g, ' ')));
 	console.log('filters:', counts.join(' '));

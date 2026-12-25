@@ -17,6 +17,7 @@ if (!defined('ABSPATH')) {
 class CollectReporter extends BaseReporter
 {
     private $findings = array();
+    private $coverage = array();
     private $counts;
     private $last = '';
 
@@ -42,6 +43,9 @@ class CollectReporter extends BaseReporter
 
     public function summary($scan, $data, $text)
     {
+        if (0 === strpos($scan, 'coverage_')) {
+            $this->coverage[$scan] = $data;
+        }
     }
 
     public function progress($text)
@@ -67,6 +71,13 @@ class CollectReporter extends BaseReporter
     public function counts()
     {
         return $this->counts;
+    }
+
+    public function take_coverage()
+    {
+        $out = $this->coverage;
+        $this->coverage = array();
+        return $out;
     }
 
     public function last_progress()

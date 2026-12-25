@@ -1999,3 +1999,45 @@ msgstr "This site cannot reach itself over HTTP, so Facheiro cannot check it aft
 #: includes/plugin/class-facheiro-hardening.php:492
 msgid "Este site não consegue acessar a si mesmo por HTTP, então o Facheiro não poderia verificá-lo depois da alteração nem desfazer uma quebra. Nada foi alterado. Para gravar as regras mesmo assim, marque \"Aplicar sem a verificação de segurança\" e tenha acesso por FTP ou pelo gerenciador de arquivos à mão, ou adicione manualmente as regras mostradas na prévia."
 msgstr "This site cannot reach itself over HTTP, so Facheiro could not check it after the change or undo a breakage. Nothing was changed. To write the rules anyway, tick \"Apply without the safety check\" and keep FTP or file manager access at hand, or add the rules shown in the preview by hand."
+
+#: includes/plugin/class-facheiro-admin.php:815
+msgid "Cobertura da varredura"
+msgstr "Scan coverage"
+
+#: includes/plugin/class-facheiro-admin.php:821
+msgid "Correlação com arquivos"
+msgstr "File correlation"
+
+#: includes/plugin/class-facheiro-admin.php:827
+msgid "Resumo indisponível"
+msgstr "Summary unavailable"
+
+#: includes/plugin/class-facheiro-admin.php:827
+msgid "Etapa não concluída"
+msgstr "Stage not complete"
+
+#: includes/plugin/class-facheiro-admin.php:836
+msgid "Logs de acesso não incluídos nesta varredura."
+msgstr "Access logs were outside the scope of this scan."
+
+#: includes/plugin/class-facheiro-admin.php:844
+msgid "Completa"
+msgstr "Complete"
+
+#: includes/plugin/class-facheiro-admin.php:844
+msgid "Incompleta"
+msgstr "Incomplete"
+
+#. translators: 1: coverage status, 2: checked count, 3: selected count, 4: unit, 5: omitted count
+#: includes/plugin/class-facheiro-admin.php:847
+#, php-format
+msgid "%1$s · %2$d de %3$d verificados (%4$s), %5$d sem verificação."
+msgstr "%1$s · %2$d of %3$d checked (%4$s), %5$d unchecked."
+
+#: includes/plugin/class-facheiro-admin.php:854
+msgid "Motivos"
+msgstr "Reasons"
+
+#: includes/plugin/class-facheiro-admin.php:854
+msgid "Métricas"
+msgstr "Metrics"

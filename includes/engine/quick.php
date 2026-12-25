@@ -23,18 +23,22 @@ class QuickScanner extends Scanner
 
     public function init_state()
     {
-        return array('counts' => array('UPLOADS_PHP' => 0, 'PHP_PREPEND' => 0, 'MU_PLUGIN' => 0, 'HIDDEN_PHP' => 0));
+        return array(
+            'counts' => array('UPLOADS_PHP' => 0, 'PHP_PREPEND' => 0, 'MU_PLUGIN' => 0, 'HIDDEN_PHP' => 0),
+            'coverage' => array('selected' => 0, 'checked' => 0, 'unreadable' => 0, 'config_truncated' => 0, 'walk_gaps' => 0),
+        );
     }
 
     public function plan(array &$state)
     {
         $root = require_wordpress_root($this->ctx->root());
         $layout = Layout::of($this->ctx);
+        $state['coverage']['layout_gaps'] = $this->layout_gaps();
         Layout::report_notes($this->ctx, true);
         $units = array(array('files' => $root));
-        foreach ($this->subdirs($root) as $dir) {
+        foreach ($this->subdirs($root, $state) as $dir) {
             if ($layout->is_content_dir($dir)) {
-                $this->content_units($dir, $units);
+                $this->content_units($dir, $units, $state);
                 continue;
             }
             $units[] = array('dir' => $dir);
@@ -43,7 +47,7 @@ class QuickScanner extends Scanner
         // is never reached from the root walk.
         foreach ($layout->outside_root as $dir) {
             if ($layout->is_content_dir($dir)) {
-                $this->content_units($dir, $units);
+                $this->content_units($dir, $units, $state);
             } else {
                 $units[] = array('dir' => $dir);
             }
@@ -51,10 +55,10 @@ class QuickScanner extends Scanner
         return ($units);
     }
 
-    private function content_units($dir, array &$units)
+    private function content_units($dir, array &$units, array &$state)
     {
         $units[] = array('files' => $dir);
-        foreach ($this->subdirs($dir) as $sub) {
+        foreach ($this->subdirs($dir, $state) as $sub) {
             $units[] = array('dir' => $sub);
         }
     }
@@ -66,11 +70,12 @@ class QuickScanner extends Scanner
         return (array_merge(array($this->ctx->root()), Layout::of($this->ctx)->outside_root));
     }
 
-    private function subdirs($dir)
+    private function subdirs($dir, array &$state)
     {
         $dirs = array();
         $entries = @scandir($dir);
         if (false === $entries) {
+            $state['coverage']['walk_gaps']++;
             $this->report('ERROR', 'FILE_UNREADABLE', $dir, 'cannot list the folder: the files inside were NOT checked by the quick scan');
             return ($dirs);
         }
@@ -93,18 +98,20 @@ class QuickScanner extends Scanner
 
     public function run(array $unit, array &$state)
     {
-        $root = $this->ctx->root();
         $layout = Layout::of($this->ctx);
-        $counts = &$state['counts'];
         if (isset($unit['files'])) {
             // Only the files directly inside this directory. A folder that
             // cannot be listed was reported when the units were planned.
-            foreach ((array) @scandir($unit['files']) as $entry) {
+            $entries = @scandir($unit['files']);
+            if (false === $entries && isset($state['coverage'])) {
+                $state['coverage']['walk_gaps']++;
+            }
+            foreach ((array) $entries as $entry) {
                 $path = $unit['files'] . '/' . $entry;
                 if ('.' === $entry || '..' === $entry || !is_file($path)) {
                     continue;
                 }
-                $this->check_file($root, $layout, $path, $entry, $counts);
+                $this->scan_file($layout, $path, $entry, $state);
             }
             return (null);
         }
@@ -114,9 +121,12 @@ class QuickScanner extends Scanner
             if (!$file->isFile()) {
                 continue;
             }
-            $this->check_file($root, $layout, $file->getPathname(), $file->getFilename(), $counts);
+            $this->scan_file($layout, $file->getPathname(), $file->getFilename(), $state);
         }
         $this->report_walk($walk, 'NOT checked by the quick scan');
+        if (isset($state['coverage'])) {
+            $state['coverage']['walk_gaps'] += count($walk->unreadable) + count($walk->refused);
+        }
         return (null);
     }
 
@@ -126,9 +136,25 @@ class QuickScanner extends Scanner
         $this->summary('quickscan', $counts,
             'Quick scan complete: ' . $counts['UPLOADS_PHP'] . ' php-in-uploads, ' . $counts['PHP_PREPEND']
             . ' prepend/append directives, ' . $counts['MU_PLUGIN'] . ' mu-plugins, ' . $counts['HIDDEN_PHP'] . " hidden php files\n");
+        if ($this->coverage_enabled()) {
+            $c = isset($state['coverage']) ? $state['coverage'] : null;
+            $this->coverage('files', $c ? $c['selected'] : 0, $c ? $c['checked'] : 0, $c ? array(
+                'unreadable' => $c['unreadable'], 'config_truncated' => $c['config_truncated'],
+                'walk_gaps' => $c['walk_gaps'], 'layout_gaps' => $c['layout_gaps'],
+            ) : array('not_recorded' => 1));
+        }
     }
 
-    private function check_file($root, Layout $layout, $path, $basename, array &$counts)
+    private function scan_file(Layout $layout, $path, $basename, array &$state)
+    {
+        $outcome = $this->check_file($layout, $path, $basename, $state['counts']);
+        if (isset($state['coverage'])) {
+            $state['coverage']['selected']++;
+            $state['coverage'][null === $outcome ? 'checked' : $outcome]++;
+        }
+    }
+
+    private function check_file(Layout $layout, $path, $basename, array &$counts)
     {
         // Uploads hold media, never code: PHP there is the classic dropped
         // webshell (plugins do scatter "Silence is golden" index.php files).
@@ -139,8 +165,7 @@ class QuickScanner extends Scanner
         }
 
         if (in_array($basename, array('.user.ini', 'php.ini', '.htaccess'), true)) {
-            $this->check_prepend_directives($layout, $path, $counts);
-            return;
+            return ($this->check_prepend_directives($layout, $path, $counts));
         }
 
         // mu-plugins load on every request with no activation step: a
@@ -164,13 +189,16 @@ class QuickScanner extends Scanner
         // request - the mechanism behind both Wordfence's WAF and a whole class
         // of persistent backdoors.
         //////////////
-        $content = @file_get_contents($config_path, false, null, 0, 65536);
+        $limit = 65536;
+        $content = @file_get_contents($config_path, false, null, 0, $limit + 1);
         if (false === $content) {
-            return;
+            return ('unreadable');
         }
+        $outcome = strlen($content) > $limit ? 'config_truncated' : null;
+        $content = substr($content, 0, $limit);
         // Leading [^;#] skips ini/htaccess comment lines.
         if (!preg_match_all('/^[^;#\r\n]*auto_(?:prepend|append)_file[^\r\n]*/mi', $content, $matches)) {
-            return;
+            return ($outcome);
         }
 
         foreach ($matches[0] as $directive_line) {
@@ -190,5 +218,6 @@ class QuickScanner extends Scanner
             }
             $counts['PHP_PREPEND']++;
         }
+        return ($outcome);
     }
 }

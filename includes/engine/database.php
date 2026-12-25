@@ -50,6 +50,8 @@ class DatabaseScanner extends Scanner
     private $connected = false;
     // Set by iterate(): the last query failed (and was reported).
     private $failed = false;
+    private $query_finished = false;
+    private $truncated_values = 0;
 
     public function __construct(Context $ctx, $fatal_on_error)
     {
@@ -68,6 +70,7 @@ class DatabaseScanner extends Scanner
             'counts'      => array('ADMINS' => 0, 'OPTIONS' => 0, 'FLAGGED_OPTIONS' => 0, 'FLAGGED_POSTS' => 0),
             'suppressed'  => 0,
             'unavailable' => false,
+            'coverage'    => array('checked' => 0, 'query_failed' => 0, 'truncated_values' => 0, 'layout_gaps' => 0),
             // The site the per-site listing cap is counting for.
             'posts_site'    => 0,
             'posts_flagged' => 0,
@@ -99,6 +102,7 @@ class DatabaseScanner extends Scanner
         $failure = $this->connect();
         if (null !== $failure) {
             if ($this->fatal_on_error) {
+                $this->coverage('queries', 0, 0, array('database_unavailable' => 1));
                 throw new Fatal($failure);
             }
             ///////////////
@@ -116,6 +120,7 @@ class DatabaseScanner extends Scanner
         // The active_plugins check needs the plugin folder: say when it is
         // unknown (inside scanall the quick scan already did).
         Layout::report_notes($this->ctx, false);
+        $state['coverage']['layout_gaps'] = $this->layout_gaps();
         if (!$this->ctx->db->multisite()) {
             $this->progress('Scanning database ' . $this->ctx->db->name() . ' (prefix ' . $this->ctx->db->prefix() . ") - read-only\n");
             return array(
@@ -177,6 +182,20 @@ class DatabaseScanner extends Scanner
                 : (('options' === $unit['table']) ? $state['counts']['OPTIONS'] . ' options checked' : $state['counts']['ADMINS'] . ' administrator(s) listed');
             $this->progress('Scanning database: ' . $unit['table'] . self::of_site($site) . ' past id ' . (int) $unit['after'] . ', ' . $seen . "\n");
         }
+        $this->truncated_values = 0;
+        $next = $this->scan_table($unit, $state, $site);
+        if (isset($state['coverage'])) {
+            $state['coverage']['truncated_values'] += $this->truncated_values;
+            if ($this->query_finished) {
+                $state['coverage'][$this->failed ? 'query_failed' : 'checked']++;
+            }
+        }
+        return ($next);
+    }
+
+    private function scan_table(array $unit, array &$state, $site)
+    {
+        $this->query_finished = false;
         switch ($unit['table']) {
             case 'admins':
                 return ($this->scan_admins((int) $unit['after'], $state, $site));
@@ -197,6 +216,7 @@ class DatabaseScanner extends Scanner
     public function finish(array &$state)
     {
         if ($state['unavailable']) {
+            $this->coverage('queries', 0, 0, array('database_unavailable' => 1));
             return;
         }
         if ($this->connected) {
@@ -208,6 +228,12 @@ class DatabaseScanner extends Scanner
         $this->summary('database', $counts,
             'Database scan complete: ' . $network . $counts['ADMINS'] . ' administrator(s), ' . $counts['OPTIONS'] . ' options scanned, '
             . $counts['FLAGGED_OPTIONS'] . ' flagged options, ' . $counts['FLAGGED_POSTS'] . " flagged posts\n");
+        if ($this->coverage_enabled()) {
+            $c = isset($state['coverage']) ? $state['coverage'] : null;
+            $this->coverage('queries', $c ? $c['checked'] + $c['query_failed'] : 0, $c ? $c['checked'] : 0,
+                $c ? array('query_failed' => $c['query_failed'], 'layout_gaps' => $c['layout_gaps'],
+                    'truncated_values' => $c['truncated_values']) : array('not_recorded' => 1));
+        }
     }
 
     ///////////////
@@ -222,7 +248,20 @@ class DatabaseScanner extends Scanner
     {
         $db = $this->ctx->db;
         $this->failed = false;
+        if ($this->coverage_enabled() && isset($query['bounded_value'])) {
+            // Only select the presence of one more character. Keep the
+            // existing value prefix, matching, and finding hashes intact.
+            $query['columns'] .= ', LENGTH(SUBSTRING(' . $query['bounded_value'] . ', ' . (self::VALUE_SCAN_CAP + 1) . ', 1))';
+            $scan_row = $callback;
+            $callback = function ($row) use ($scan_row) {
+                if ((int) array_pop($row) > 0) {
+                    $this->truncated_values++;
+                }
+                return $scan_row($row);
+            };
+        }
         $result = $db->each($query, $callback, $after);
+        $this->query_finished = $result['done'] || null !== $result['error'];
         if (null !== $result['error']) {
             $this->failed = true;
             $label = $result['early'] ? $what . ' (result stream ended early)' : $what;
@@ -296,6 +335,7 @@ class DatabaseScanner extends Scanner
         // SUBSTRING caps each value read.
         $query = array(
             'columns' => 'option_id, option_name, SUBSTRING(option_value, 1, ' . self::VALUE_SCAN_CAP . ')',
+            'bounded_value' => 'option_value',
             'from'    => $options_table,
             'where'   => '',
             'pk'      => 'option_id',
@@ -378,6 +418,7 @@ class DatabaseScanner extends Scanner
         }
         $query = array(
             'columns' => 'ID, post_title, post_type, SUBSTRING(post_content, 1, ' . self::VALUE_SCAN_CAP . ')',
+            'bounded_value' => 'post_content',
             'from'    => $posts_table,
             'where'   => $where,
             'pk'      => 'ID',
@@ -425,6 +466,7 @@ class DatabaseScanner extends Scanner
 
         $query = array(
             'columns' => 'meta_id, meta_key, SUBSTRING(meta_value, 1, ' . self::VALUE_SCAN_CAP . ')',
+            'bounded_value' => 'meta_value',
             'from'    => $sitemeta_table,
             'where'   => '',
             'pk'      => 'meta_id',
@@ -544,6 +586,8 @@ class DatabaseScanner extends Scanner
             $ids[] = (int) $row[0];
             return (count($ids) < DatabaseScanner::SITE_BATCH);
         }, $after);
+        $this->failed = null !== $result['error'];
+        $this->query_finished = $result['done'] || $this->failed;
 
         $units = array();
         foreach ($ids as $id) {

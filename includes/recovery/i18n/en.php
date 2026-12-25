@@ -14,6 +14,16 @@ if (!defined('ABSPATH')) {
 }
 
 return array(
+    'Cobertura da varredura' => 'Scan coverage',
+    'Correlação com arquivos' => 'File correlation',
+    'Resumo indisponível' => 'Summary unavailable',
+    'Etapa não concluída' => 'Stage not complete',
+    'Logs de acesso não incluídos nesta varredura.' => 'Access logs were outside the scope of this scan.',
+    'Completa' => 'Complete',
+    'Incompleta' => 'Incomplete',
+    '%1$s · %2$d de %3$d verificados (%4$s), %5$d sem verificação.' => '%1$s · %2$d of %3$d checked (%4$s), %5$d unchecked.',
+    'Motivos' => 'Reasons',
+    'Métricas' => 'Metrics',
     'Modo de recuperação · funciona sem o WordPress'
         => 'Recovery mode · works without WordPress',
     'Recuperação Facheiro'

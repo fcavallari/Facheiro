@@ -72,6 +72,49 @@ abstract class Scanner
         $this->ctx->reporter->summary($scan, $data, $text);
     }
 
+    protected function coverage_enabled()
+    {
+        return (in_array($this->ctx->get('coverage'), array(1, '1'), true));
+    }
+
+    // Coverage describes the selected scope. A gap can also be outside the
+    // denominator when the scanner could not discover the items behind it.
+    protected function coverage($unit, $selected, $checked, array $reasons = array(), array $metrics = array())
+    {
+        if (!$this->coverage_enabled()) {
+            return;
+        }
+        $reasons = array_filter($reasons);
+        $complete = $selected > 0 && $selected === $checked && array() === $reasons;
+        $data = array('unit' => $unit, 'selected' => $selected, 'checked' => $checked,
+            'omitted' => $selected - $checked, 'complete' => $complete, 'reasons' => $reasons);
+        if (array() !== $metrics) {
+            $data['metrics'] = $metrics;
+        }
+        $details = array();
+        foreach (array_merge($reasons, $metrics) as $name => $count) {
+            $details[] = str_replace('_', ' ', $name) . ': ' . $count;
+        }
+        $text = 'Coverage (' . $this->name() . '): ' . $checked . '/' . $selected . ' ' . $unit
+            . ' checked (' . ($complete ? 'complete' : 'incomplete') . ')';
+        if (array() !== $details) {
+            $text .= ' - ' . implode(', ', $details);
+        }
+        $this->summary('coverage_' . $this->name(), $data, $text . "\n");
+        return ($data);
+    }
+
+    protected function layout_gaps()
+    {
+        $gaps = 0;
+        foreach (Layout::of($this->ctx)->notes as $note) {
+            if ('ERROR' === $note[0]) {
+                $gaps++;
+            }
+        }
+        return ($gaps);
+    }
+
     // Run every unit to completion (no deadline). Returns the final state.
     public static function run_all(Scanner $scanner)
     {

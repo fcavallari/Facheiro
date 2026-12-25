@@ -36,6 +36,9 @@ class Facheiro_CLI
      * [--locale=<locale>]
      * : Core locale for the checksum lookup (default: the one wp-includes/version.php names, else en_US).
      *
+     * [--coverage]
+     * : Report the coverage and gaps of each scan stage.
+     *
      * [--format=<format>]
      * : text (default) or json.
      *
@@ -70,6 +73,9 @@ class Facheiro_CLI
      * [--allfiles]
      * : Scan every file, not just known-risky extensions.
      *
+     * [--coverage]
+     * : Report the coverage and gaps of each scan stage.
+     *
      * [--format=<format>]
      * : text (default) or json.
      *
@@ -95,6 +101,9 @@ class Facheiro_CLI
      * Quick high-signal checks: PHP in uploads, prepend directives, mu-plugins, hidden PHP.
      *
      * ## OPTIONS
+     *
+     * [--coverage]
+     * : Report the coverage and gaps of each scan stage.
      *
      * [--format=<format>]
      * : text (default) or json.
@@ -126,6 +135,9 @@ class Facheiro_CLI
      * [--locale=<locale>]
      * : Core locale for the checksum lookup (default: the one wp-includes/version.php names, else en_US).
      *
+     * [--coverage]
+     * : Report the coverage and gaps of each scan stage.
+     *
      * [--format=<format>]
      * : text (default) or json.
      *
@@ -153,6 +165,9 @@ class Facheiro_CLI
      *
      * ## OPTIONS
      *
+     * [--coverage]
+     * : Report the coverage and gaps of each scan stage.
+     *
      * [--format=<format>]
      * : text (default) or json.
      *
@@ -168,6 +183,9 @@ class Facheiro_CLI
      *
      * ## OPTIONS
      *
+     * [--coverage]
+     * : Report the coverage and gaps of each scan stage.
+     *
      * [--format=<format>]
      * : text (default) or json.
      *
@@ -182,6 +200,9 @@ class Facheiro_CLI
      * Checks the current user's crontab for known persistence patterns.
      *
      * ## OPTIONS
+     *
+     * [--coverage]
+     * : Report the coverage and gaps of each scan stage.
      *
      * [--format=<format>]
      * : text (default) or json.
@@ -206,6 +227,9 @@ class Facheiro_CLI
      *
      * [--window=<seconds>]
      * : Correlation window (default 300, minimum 60).
+     *
+     * [--coverage]
+     * : Report the coverage and gaps of each scan stage.
      *
      * [--format=<format>]
      * : text (default) or json.
@@ -424,6 +448,9 @@ class Facheiro_CLI
      * [--checksum-dir=<path>]
      * : Read plugin-facheiro-<version>.json from here instead of the network.
      *
+     * [--coverage]
+     * : Report the coverage and gaps of each scan stage.
+     *
      * [--format=<format>]
      * : text (default) or json.
      *
@@ -504,6 +531,7 @@ class Facheiro_CLI
         if ($json) {
             $options['format'] = 'json';
         }
+        $this->copy_flag($assoc_args, 'coverage', $options, 'coverage');
         $reporter = $json ? new Facheiro\Engine\JsonReporter() : new Facheiro\Engine\TextReporter();
         $ctx = Facheiro_Plugin::make_context($options, $reporter);
 

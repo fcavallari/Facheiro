@@ -598,7 +598,7 @@ final class App
      */
     private static function scan_options(array $stored)
     {
-        $options = array('scanall' => 1, 'scandirectory' => self::$root, 'plugindir' => dirname(self::$plugin_dir));
+        $options = array('scanall' => 1, 'coverage' => 1, 'scandirectory' => self::$root, 'plugindir' => dirname(self::$plugin_dir));
         if (isset($stored['scanlog'])) {
             $real = realpath((string) $stored['scanlog']);
             if (false !== $real && is_readable($real)) {
@@ -641,7 +641,7 @@ final class App
             return array('ok' => false, 'message' => self::t('Não há pasta gravável para o estado da varredura (nem a pasta temporária do sistema nem a wp-content).'));
         }
         self::load_engine();
-        $options = array('scanall' => 1, 'scandirectory' => self::$root, 'plugindir' => dirname(self::$plugin_dir));
+        $options = self::scan_options(array());
         $log = isset($_POST['log']) ? trim((string) $_POST['log']) : '';
         if ('' !== $log) {
             $real = realpath($log);
@@ -676,6 +676,7 @@ final class App
             'states'      => array(),
             'findings'    => array(),
             'counts'      => array(),
+            'coverage'    => array(),
             'dropped'     => 0,
             'units'       => 0,
             'started'     => time(),
@@ -804,6 +805,7 @@ final class App
             }
         }
         $job['counts'] = $reporter->counts();
+        $job['coverage'] = array_merge(isset($job['coverage']) ? $job['coverage'] : array(), $reporter->take_coverage());
         if ('' !== $reporter->last_progress()) {
             $job['message'] = $reporter->last_progress();
         }
@@ -1007,6 +1009,52 @@ final class App
         self::page_end(self::script());
     }
 
+    private static function render_coverage(array $job)
+    {
+        self::load_engine();
+        $stages = isset($job['stages']) ? $job['stages'] : array();
+        $stage_index = isset($job['stage_index']) ? $job['stage_index'] : count($stages);
+        echo '<section id="coverage"><h3>' . self::e('Cobertura da varredura') . '</h3><ul>';
+        foreach ($stages as $index => $stage) {
+            $scan = 'coverage_' . Runner::coverage_stage_name($stage);
+            $label = 'correlate' === $stage ? self::t('Correlação com arquivos') : self::t(Runner::stage_label($stage));
+            echo '<li data-stage="' . self::h($stage) . '"><strong>' . self::h($label) . '</strong> &mdash; ';
+            if (!isset($job['coverage'][$scan])) {
+                echo $index < $stage_index ? self::e('Resumo indisponível') : self::e('Etapa não concluída');
+            } else {
+                self::render_coverage_counts($job['coverage'][$scan]);
+            }
+            echo '</li>';
+        }
+        echo '</ul>';
+        if (!in_array('logs', $stages, true)) {
+            echo '<p data-stage="logs">' . self::e('Logs de acesso não incluídos nesta varredura.') . '</p>';
+        }
+        echo '</section>';
+    }
+
+    private static function render_coverage_counts(array $coverage)
+    {
+        echo self::e(
+            '%1$s · %2$d de %3$d verificados (%4$s), %5$d sem verificação.',
+            $coverage['complete'] ? self::t('Completa') : self::t('Incompleta'),
+            (int) $coverage['checked'],
+            (int) $coverage['selected'],
+            $coverage['unit'],
+            (int) $coverage['omitted']
+        );
+        foreach (array('reasons' => self::t('Motivos'), 'metrics' => self::t('Métricas')) as $key => $label) {
+            if (empty($coverage[$key])) {
+                continue;
+            }
+            $items = array();
+            foreach ($coverage[$key] as $name => $count) {
+                $items[] = str_replace('_', ' ', $name) . ' (' . (int) $count . ')';
+            }
+            echo '<br><span class="hint">' . self::h($label . ' — ' . implode(', ', $items)) . '</span>';
+        }
+    }
+
     private static function render_results(array $job)
     {
         $order = array('HIGH' => 0, 'ERROR' => 1, 'MEDIUM' => 2, 'LOW' => 3, 'INFO' => 4);
@@ -1027,6 +1075,7 @@ final class App
             echo '<span class="sev sev-' . self::h(strtolower($severity)) . '">' . self::h($severity) . ' ' . $count . '</span> ';
         }
         echo '<a href="' . self::h(self::self_url()) . '?export=1">' . self::e('Exportar JSON') . '</a></p>';
+        self::render_coverage($job);
         if ((int) $job['dropped'] > 0) {
             echo '<p class="note warn">' . self::e('Outros %d achados não foram guardados; exporte pela linha de comando para ter a lista completa.', (int) $job['dropped']) . '</p>';
         }

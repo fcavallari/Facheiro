@@ -74,16 +74,34 @@ class SignatureScanner extends Scanner
         // may run the cleanup with more privileges. A report-only run
         // follows them, or everything behind a linked uploads folder would
         // go unread.
+        $state['coverage'] = array('selected' => 0, 'checked' => 0, 'too_large' => 0,
+            'unreadable' => 0, 'missing' => 0, 'regex_incomplete' => 0, 'walk_gaps' => 0,
+            'layout_gaps' => 0, 'external_config' => 0, 'excluded_files' => 0);
+        if (is_wordpress_root($this->scan_dir)) {
+            $state['coverage']['layout_gaps'] = $this->layout_gaps();
+            $root = TreeWalk::real($this->scan_dir);
+            if (null !== $root && !is_file($root . '/wp-config.php') && is_file(dirname($root) . '/wp-config.php')) {
+                $state['coverage']['external_config'] = 1;
+            }
+        }
         $files = new TreeWalk(scan_roots($this->ctx, $this->scan_dir), !Layout::may_write($this->ctx));
         foreach ($files as $file) {
             // Skip the tool itself and anything outside the risky-extension
             // list (allfiles=1 overrides) - shared with the correlate walk.
             if (!is_scannable_file($this->ctx, $file)) {
+                $state['coverage']['excluded_files']++;
                 continue;
             }
-            fwrite($fh, base64_encode($file->getPathname()) . "\n"); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- one path per line, whatever bytes the filename holds.
+            $line = base64_encode($file->getPathname()) . "\n"; // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- one path per line, whatever bytes the filename holds.
+            if (fwrite($fh, $line) !== strlen($line)) {
+                fclose($fh);
+                @unlink($list_path);
+                throw new Fatal('cannot write the signature scanner work file');
+            }
+            $state['coverage']['selected']++;
         }
         fclose($fh);
+        $state['coverage']['walk_gaps'] = count($files->unreadable) + count($files->refused);
         $this->report_walk($files, 'NOT checked for malware signatures');
 
         $state['list'] = $list_path;
@@ -117,7 +135,10 @@ class SignatureScanner extends Scanner
                 continue;
             }
             $processed++;
-            $this->scan_file($target_file);
+            $outcome = $this->scan_file($target_file);
+            if (isset($state['coverage'])) {
+                $state['coverage'][$outcome]++;
+            }
         }
         fclose($fh);
         @unlink($state['list']);
@@ -125,21 +146,38 @@ class SignatureScanner extends Scanner
         return (null);
     }
 
+    public function finish(array &$state)
+    {
+        if (!$this->coverage_enabled()) {
+            return;
+        }
+        if (!isset($state['coverage']['layout_gaps'])) {
+            $this->coverage('files', 0, 0, array('not_recorded' => 1));
+            return;
+        }
+        $c = $state['coverage'];
+        $reasons = array_diff_key($c, array('selected' => 0, 'checked' => 0, 'excluded_files' => 0));
+        $coverage = $this->coverage('files', $c['selected'], $c['checked'], $reasons, array('excluded_files' => $c['excluded_files']));
+        // Keep the original opt-in NDJSON event for existing integrations.
+        $c['complete'] = $coverage['complete'];
+        $this->summary('signatures', $c, '');
+    }
+
     private function scan_file($target_file)
     {
         // Gone since the walk, or a symlink pointing nowhere: nothing to read.
         if (!is_file($target_file)) {
-            return;
+            return 'missing';
         }
         $filesize = @filesize($target_file);
         if (false !== $filesize && $filesize > Signatures::FILESIZE_LIMIT) {
             $this->report_too_large($target_file, $filesize);
-            return;
+            return 'too_large';
         }
         $fh = @fopen($target_file, 'r');
         if (false === $fh) {
             $this->report('ERROR', 'FILE_UNREADABLE', $target_file, 'cannot open the file: NOT checked for malware signatures');
-            return;
+            return 'unreadable';
         }
         // One byte past the cap tells a file that grew since the stat from
         // one that fits: a cleanup must never write back a truncated read.
@@ -147,13 +185,13 @@ class SignatureScanner extends Scanner
         @fclose($fh);
         if (false === $buffer) {
             $this->report('ERROR', 'FILE_UNREADABLE', $target_file, 'cannot read the file: NOT checked for malware signatures');
-            return;
+            return 'unreadable';
         }
         if (strlen($buffer) > Signatures::FILESIZE_LIMIT) {
             $this->report_too_large($target_file, strlen($buffer));
-            return;
+            return 'too_large';
         }
-        $this->cleanup($buffer, $target_file);
+        return ($this->cleanup($buffer, $target_file) ? 'checked' : 'regex_incomplete');
     }
 
     private function report_too_large($target_file, $size)
@@ -188,7 +226,7 @@ class SignatureScanner extends Scanner
             }
             if ($matched) {
                 $this->apply_action($file_buffer, $file_path, $signature_name, $signature['action']);
-                return;
+                return (array() === $failed);
             }
         }
 
@@ -196,7 +234,7 @@ class SignatureScanner extends Scanner
         // second look with split strings joined and escapes decoded. Report
         // only, like the rest of that set; custom signatures see raw bytes,
         // as documented.
-        $normalized = Signatures::normalize_code($file_buffer);
+        $normalized = Signatures::normalize_code($file_buffer, $normalization_complete);
         if ($normalized !== $file_buffer) {
             foreach (Signatures::builtin_detection() as $signature_name => $signature) {
                 $matched = self::signature_matches($normalized, $signature);
@@ -206,11 +244,12 @@ class SignatureScanner extends Scanner
                 }
                 if ($matched) {
                     $this->report_detection($file_path, $signature_name, $signature['action'], ' after joining split strings and decoding escapes');
-                    return;
+                    return ($normalization_complete && array() === $failed);
                 }
             }
         }
         $this->report_regex_errors($file_path, $failed);
+        return ($normalization_complete && array() === $failed);
     }
 
     private function report_regex_errors($file_path, array $failed)
