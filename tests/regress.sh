@@ -92,10 +92,24 @@ fi
 ###############
 # Runner
 ##############
+# Offline package gaps now name checksumdir instead of the remote archive.
+# Compare the package label, path, severity, type and number of events as before.
+normalize_offline_reference_details() {
+    local reasons='(no reference checksums available \(notfound\)|not in the wordpress\.org (checksum archive|theme directory) \([^)]*\)|reference missing from checksumdir \(offline\))'
+    if [ "$1" = json ]; then
+        sed -E 's/^(\{"event":"finding","severity":"INFO","type":"INTEGRITY_NO_REFERENCE","path":"[^"]*","detail":"(core|plugin|theme) [^:]*: )'"$reasons"'"\}$/\1offline reference missing"}/'
+    else
+        sed -E 's/^(INFO,INTEGRITY_NO_REFERENCE,[^,]*,(core|plugin|theme) [^:]*: )'"$reasons"'$/\1offline reference missing/'
+    fi
+}
+
 # compare NAME [args...]  - run old and new in text and json, compare.
 compare() {
     local name="$1"; shift
-    local mode
+    local mode arg offline=0
+    for arg in "$@"; do
+        if [[ "$arg" = checksumdir=* ]]; then offline=1; fi
+    done
     for mode in text json; do
         local extra=()
         [ "$mode" = json ] && extra=(format=json)
@@ -105,8 +119,13 @@ compare() {
         # noselfcheck=1: the old script had no self-check stage (that
         # stage has its own test, tests/checksums.sh).
         (cd "$WORK" && php "$NEW" "$@" ${extra[@]+"${extra[@]}"} noselfcheck=1 > "$WORK/n.out" 2>/dev/null); n_rc=$?
-        o_out="$(sort "$WORK/o.out")"
-        n_out="$(sort "$WORK/n.out")"
+        if [ "$offline" = 1 ]; then
+            o_out="$(normalize_offline_reference_details "$mode" < "$WORK/o.out" | sort)"
+            n_out="$(normalize_offline_reference_details "$mode" < "$WORK/n.out" | sort)"
+        else
+            o_out="$(sort "$WORK/o.out")"
+            n_out="$(sort "$WORK/n.out")"
+        fi
         if [ "$o_out" == "$n_out" ] && [ "$o_rc" == "$n_rc" ]; then
             PASS=$((PASS+1))
             printf 'PASS  %-34s %-4s exit=%s lines=%s\n' "$name" "$mode" "$n_rc" "$(printf '%s' "$n_out" | grep -c .)"
@@ -133,10 +152,14 @@ compare "crontab"                     scancron=1
 compare "quickscan"                   quickscan=1 "scandirectory=$WP"
 compare "quickscan non-wp root"       quickscan=1 "scandirectory=$SITE"
 compare "scantimes"                   scantimes=1 "scandirectory=$WP"
+# The old integrity scanner did not inventory MU plugins. The direct
+# quickscan case above and the integrity reference tests below cover it.
+mv "$WP/wp-content/mu-plugins/loader.php" "$WORK/loader.php"
 compare "scanintegrity offline"       scanintegrity=1 "checksumdir=$EMPTY" "scandirectory=$WP"
 compare "scanall offline (no db)"     scanall=1 "checksumdir=$EMPTY" "scandirectory=$WP"
 compare "scanall + scanlog"           scanall=1 "scanlog=$LOGS" "checksumdir=$EMPTY" "scandirectory=$WP"
 compare "scanall restore ignored"     scanall=1 restore=1 "checksumdir=$EMPTY" "scandirectory=$WP"
+mv "$WORK/loader.php" "$WP/wp-content/mu-plugins/loader.php"
 
 if [ "$DB_UP" = 1 ]; then
     compare "scandb infected"         scandb=1 "scandirectory=$SP_DBROOT"
@@ -603,8 +626,13 @@ fi
 BADSUMS="$WORK/bad-sums"; mkdir -p "$BADSUMS"
 printf 'not json' > "$BADSUMS/core-6.5.2.json"
 printf '{"files":false}' > "$BADSUMS/plugin-hello-dolly-1.7.2.json"
-sig_check "broken core manifest is ERROR"      2 'ERROR,INTEGRITY_NO_REFERENCE,.*core 6\.5\.2 (en_US): no reference checksums available (error) - core files were NOT verified' '' scanintegrity=1 "checksumdir=$BADSUMS" "scandirectory=$WP"
-sig_check "broken plugin manifest is ERROR"    2 'ERROR,INTEGRITY_NO_REFERENCE,.*plugin hello-dolly 1\.7\.2: could not fetch reference checksums - its files were NOT verified' '' scanintegrity=1 "checksumdir=$BADSUMS" "scandirectory=$WP"
+sig_check "broken core manifest is ERROR"      2 'ERROR,INTEGRITY_INVALID_REFERENCE,.*core 6\.5\.2' '' scanintegrity=1 "checksumdir=$BADSUMS" "scandirectory=$WP"
+sig_check "broken plugin manifest is ERROR"    2 'ERROR,INTEGRITY_INVALID_REFERENCE,.*plugin hello-dolly 1\.7\.2' '' scanintegrity=1 "checksumdir=$BADSUMS" "scandirectory=$WP"
+if php "$REPO/tests/integrity-references.php"; then
+    PASS=$((PASS+1))
+else
+    FAIL=$((FAIL+1))
+fi
 
 ###############
 # The core locale comes from the install itself: a localized package says

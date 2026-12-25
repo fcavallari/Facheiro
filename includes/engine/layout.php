@@ -72,6 +72,56 @@ final class Layout
         return (isset($this->plugin_dirs[0]) ? $this->plugin_dirs[0] : null);
     }
 
+    // Inventory-only paths and their notes. Do not add them to the whole-tree
+    // walk or to the set of packages that restoration can write.
+    public function mu_plugin_inventory(Context $ctx)
+    {
+        $root = $ctx->root();
+        $dirs = array();
+        $notes = array();
+        $path = null;
+        $source = null;
+        try {
+            list($path, $source) = self::pick($ctx, 'muplugindir', 'WPMU_PLUGIN_DIR', self::read_config($root), $root, $notes, $this->content_dir());
+        } catch (Fatal $e) {
+            $notes[] = array('ERROR', 'CONTENT_DIR_UNKNOWN', $root, $e->getMessage() . ' - the configured MU-plugin folder was NOT checked');
+        }
+        $path = self::guard_write($path, $source, 'muplugindir', self::may_write($ctx), $root, $notes);
+        if (null !== $path) {
+            $dirs[] = $path;
+            $content = $this->content_dir();
+            if (null === $content || self::real($path) !== self::real($content . '/mu-plugins')) {
+                $notes[] = array('INFO', 'CONTENT_DIR', self::shown($path), 'MU-plugin folder is ' . self::shown($path) . ' (' . $source . ')');
+            }
+        }
+        // Inspect default locations in the resolved content scope even when
+        // WordPress points elsewhere. They can hold leftover or decoy code.
+        foreach ($this->content_dirs as $content) {
+            $default = $content . '/mu-plugins';
+            if (!file_exists($default) && !is_link($default)) {
+                continue;
+            }
+            $refused = is_dir($default) ? self::refuse($default, $root) : 'is not a readable directory';
+            if (null !== $refused) {
+                $notes[] = array('ERROR', 'CONTENT_DIR_UNKNOWN', $default, $default . ' ' . $refused . ' - that MU-plugin folder was NOT checked');
+                continue;
+            }
+            $dirs[] = $default;
+        }
+        return array(self::unique(self::respell($dirs, $root)), $notes);
+    }
+
+    // WordPress core's _get_dropins() file names, including multisite.
+    // This inventory does not depend on the constants that enable a drop-in.
+    public static function drop_in_names()
+    {
+        return array(
+            'advanced-cache.php', 'db.php', 'db-error.php', 'install.php',
+            'maintenance.php', 'object-cache.php', 'php-error.php', 'fatal-error-handler.php',
+            'sunrise.php', 'blog-deleted.php', 'blog-inactive.php', 'blog-suspended.php',
+        );
+    }
+
     // True when $path is inside $sub (a folder name such as "uploads") of
     // any content folder.
     public function in_content_subdir($path, $sub)
@@ -115,8 +165,8 @@ final class Layout
         $config = self::read_config($root);
 
         $may_write = self::may_write($ctx);
-        list($content, $content_source) = self::pick($ctx, 'contentdir', 'WP_CONTENT_DIR', $config, $root, $layout);
-        $content = self::guard_write($content, $content_source, 'contentdir', $may_write, $root, $layout);
+        list($content, $content_source) = self::pick($ctx, 'contentdir', 'WP_CONTENT_DIR', $config, $root, $layout->notes);
+        $content = self::guard_write($content, $content_source, 'contentdir', $may_write, $root, $layout->notes);
         if (null === $content) {
             if ($default_exists) {
                 $content = $default;
@@ -137,8 +187,8 @@ final class Layout
             }
         }
 
-        list($plugins, $plugins_source) = self::pick($ctx, 'plugindir', 'WP_PLUGIN_DIR', $config, $root, $layout);
-        $plugins = self::guard_write($plugins, $plugins_source, 'plugindir', $may_write, $root, $layout);
+        list($plugins, $plugins_source) = self::pick($ctx, 'plugindir', 'WP_PLUGIN_DIR', $config, $root, $layout->notes);
+        $plugins = self::guard_write($plugins, $plugins_source, 'plugindir', $may_write, $root, $layout->notes);
         if (null !== $plugins) {
             $layout->plugin_dirs[] = $plugins;
             if (null === $content || self::real($plugins) !== self::real($content . '/plugins')) {
@@ -200,13 +250,13 @@ final class Layout
         return (true);
     }
 
-    private static function guard_write($path, $source, $option, $may_write, $root, Layout $layout)
+    private static function guard_write($path, $source, $option, $may_write, $root, array &$notes)
     {
         if (null === $path || !$may_write || $option . '=' === $source || self::inside($path, $root)) {
             return ($path);
         }
         $shown = self::shown($path);
-        $layout->notes[] = array('ERROR', 'CONTENT_DIR_UNKNOWN', $shown,
+        $notes[] = array('ERROR', 'CONTENT_DIR_UNKNOWN', $shown,
             $source . ' points outside the WordPress root to ' . $shown . ' - cleanup and restore do not follow a wp-config.php define out of the root, so that folder was NOT checked; pass '
             . $option . '=' . $shown . ' to confirm it, or add dryrun=1 to only report');
         return (null);
@@ -216,7 +266,7 @@ final class Layout
     // One folder from the option or the wp-config define. Returns
     // array(path or null, where it came from); problems become notes.
     //////////////
-    private static function pick(Context $ctx, $option, $constant, $config, $root, Layout $layout)
+    private static function pick(Context $ctx, $option, $constant, $config, $root, array &$notes, $content_dir = null)
     {
         if ($ctx->has($option)) {
             $path = rtrim(str_replace('\\', '/', (string) $ctx->get($option)), '/');
@@ -236,22 +286,22 @@ final class Layout
         if (null === $expression) {
             return (array(null, null));
         }
-        $path = self::evaluate($expression, $root, dirname($config['path']));
+        $path = self::evaluate($expression, $root, dirname($config['path']), $content_dir);
         $where = $constant . ' in ' . $config['path'];
         if (null === $path) {
-            $layout->notes[] = array('ERROR', 'CONTENT_DIR_UNKNOWN', $config['path'],
+            $notes[] = array('ERROR', 'CONTENT_DIR_UNKNOWN', $config['path'],
                 $constant . ' is set to an expression Facheiro cannot evaluate without running wp-config.php: ' . substr($expression, 0, 200)
                 . ' - that folder was NOT checked; pass ' . $option . '=/path');
             return (array(null, null));
         }
         if (!is_dir($path)) {
-            $layout->notes[] = array('ERROR', 'CONTENT_DIR_UNKNOWN', $config['path'],
+            $notes[] = array('ERROR', 'CONTENT_DIR_UNKNOWN', $config['path'],
                 $constant . ' points to ' . $path . ', which is not a readable directory - that folder was NOT checked; pass ' . $option . '=/path');
             return (array(null, null));
         }
         $refused = self::refuse($path, $root);
         if (null !== $refused) {
-            $layout->notes[] = array('ERROR', 'CONTENT_DIR_UNKNOWN', $config['path'],
+            $notes[] = array('ERROR', 'CONTENT_DIR_UNKNOWN', $config['path'],
                 $constant . ' points to ' . self::shown($path) . ', which ' . $refused . ' - refused (a tampered wp-config.php can point the scan anywhere); pass ' . $option . '=/path');
             return (array(null, null));
         }
@@ -303,18 +353,22 @@ final class Layout
     ///////////////
     // The value grammar: a plain absolute string literal, or __DIR__,
     // dirname(__FILE__) or ABSPATH followed by . and a string literal.
+    // The MU inventory can also use the already resolved WP_CONTENT_DIR.
     // Anything else (variables, function calls, env lookups) needs PHP to
     // run, which the scanner never does with a hostile file.
     //////////////
-    private static function evaluate($expression, $root, $config_dir)
+    private static function evaluate($expression, $root, $config_dir, $content_dir)
     {
         $literal = '(?:\'((?:[^\'\\\\]|\\\\.)*)\'|"((?:[^"\\\\$]|\\\\.)*)")';
         if (preg_match('/^' . $literal . '$/s', $expression, $m) === 1) {
             $value = self::literal_value($m);
             return ('/' === substr($value, 0, 1) ? self::normalize($value) : null);
         }
-        if (preg_match('/^(__DIR__|dirname\s*\(\s*__FILE__\s*\)|ABSPATH)\s*\.\s*' . $literal . '$/s', $expression, $m) === 1) {
-            $base = ('ABSPATH' === $m[1]) ? $root . '/' : $config_dir;
+        if (preg_match('/^(__DIR__|dirname\s*\(\s*__FILE__\s*\)|ABSPATH|WP_CONTENT_DIR)\s*\.\s*' . $literal . '$/s', $expression, $m) === 1) {
+            if ('WP_CONTENT_DIR' === $m[1] && null === $content_dir) {
+                return (null);
+            }
+            $base = ('ABSPATH' === $m[1]) ? $root . '/' : ('WP_CONTENT_DIR' === $m[1] ? $content_dir : $config_dir);
             $value = self::literal_value(array($m[0], isset($m[2]) ? $m[2] : '', isset($m[3]) ? $m[3] : ''));
             return (self::normalize($base . $value));
         }

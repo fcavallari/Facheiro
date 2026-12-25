@@ -145,69 +145,126 @@ class SelfCheckScanner extends IntegrityScanner
             $reasons['unlisted_directories'] = $totals['NO_REFERENCE'] - $unlisted_before;
         }
 
-        // The shipped list: release files, plus the development files of a
-        // git checkout (only checked when they exist).
-        $data = json_decode((string) @file_get_contents($dir . '/' . self::MANIFEST), true);
-        $bundled = (is_array($data) && !empty($data['files']) && is_array($data['files'])) ? $data['files'] : null;
-        $dev = (is_array($data) && isset($data['dev']) && is_array($data['dev'])) ? $data['dev'] : array();
-        $present = array_values(array_diff($present, array(self::MANIFEST)));
-
-        // 1. wordpress.org (or checksumdir=): the same lookup as any plugin.
-        $reference_gap = 'package_version_unknown';
+        // Prefer the independent plugin checksum list when it is usable.
+        $status = null;
+        $manifest = null;
         if (null !== $version) {
             list($status, $wporg) = $this->fetch_reference_checksums(
                 'https://downloads.wordpress.org/plugin-checksums/' . self::SLUG . '/' . rawurlencode($version) . '.json',
                 'plugin-' . self::SLUG . '-' . $version . '.json'
             );
-            if ('ok' === $status && !empty($wporg['files']) && is_array($wporg['files'])) {
-                $manifest = array();
-                foreach ($wporg['files'] as $relative_path => $sums) {
-                    $manifest[$relative_path] = isset($sums['md5']) ? $sums['md5'] : null;
+            if ('ok' === $status) {
+                $candidate = self::plugin_manifest($wporg);
+                if ($this->validate_reference($dir, $name . ' (preferred checksum list)', $candidate, 'md5', $totals, $metrics)) {
+                    $manifest = $candidate;
+                } else {
+                    $reasons['reference_invalid'] = 1;
                 }
-                // Development files of a git checkout are not in the release:
-                // accepted only when they match the shipped list.
-                $present = array_values(array_filter($present, function ($relative_path) use ($manifest, $dev, $dir) {
-                    if (isset($manifest[$relative_path]) || !isset($dev[$relative_path]) || !is_string($dev[$relative_path])) {
-                        return true;
-                    }
-                    $actual = @hash_file('sha256', $dir . '/' . $relative_path);
-                    return !(false !== $actual && hash_equals(strtolower($dev[$relative_path]), $actual));
-                }));
-                $local_manifest = null;
-                if (null !== $bundled && !isset($manifest[self::MANIFEST])) {
-                    $present[] = self::MANIFEST;
-                    $local_manifest = md5_file($dir . '/' . self::MANIFEST);
-                    $manifest[self::MANIFEST] = $local_manifest;
-                }
-                $this->progress('Checking ' . $name . ' against wordpress.org (' . count($manifest) . " files)\n");
-                $this->verify_against_manifest($dir, $manifest, $name, $present, $totals, 'md5', 'INFO', $metrics,
-                    null !== $local_manifest ? self::MANIFEST : null);
-                return ('wordpress.org');
+            } elseif ('invalid' === $status) {
+                $reason = $this->report_reference_problem($status, $dir, $name, $totals);
+                $reasons[$reason] = 1;
             }
-            $reference_gap = $this->reference_gap($status);
         }
 
-        // 2. The list shipped with the plugin.
+        $label = $name . ' (its own checksum list; reinstall from wordpress.org to be sure)';
+        $bundled = $this->read_bundled_manifest($dir, $label, $totals, $metrics, $reasons);
+        $dev = null === $bundled ? array() : $bundled['dev'];
+
+        if (null !== $manifest) {
+            // Release checksums do not cover development files. Accept a
+            // development file only if the validated bundled list matches it.
+            $present = array_filter($present, function ($relative_path) use ($manifest, $dev, $dir) {
+                if (isset($manifest[$relative_path])) {
+                    return true;
+                }
+                if (self::MANIFEST === $relative_path) {
+                    return false;
+                }
+                if (!isset($dev[$relative_path])) {
+                    return true;
+                }
+                $actual = @hash_file('sha256', $dir . '/' . $relative_path);
+                return !(false !== $actual && hash_equals(strtolower($dev[$relative_path]), $actual));
+            });
+            $this->progress('Checking ' . $name . ' against wordpress.org (' . count($manifest) . " files)\n");
+            $this->verify_against_manifest($dir, $manifest, $name, $present, $totals, 'md5', 'INFO', $metrics);
+            return ('wordpress.org');
+        }
+
         if (null === $bundled) {
-            $this->report('INFO', 'INTEGRITY_NO_REFERENCE', $dir, $name . ': no checksum list to verify its own files against');
-            $totals['NO_REFERENCE']++;
-            $reasons[$reference_gap] = 1;
+            if ('error' === $status) {
+                $reason = $this->report_reference_problem($status, $dir, $name, $totals);
+                $reasons[$reason] = 1;
+            } elseif (!isset($reasons['reference_invalid']) && !isset($reasons['reference_error'])) {
+                $this->report('INFO', 'INTEGRITY_NO_REFERENCE', $dir, $name . ': no checksum list to verify its own files against');
+                $totals['NO_REFERENCE']++;
+                $reference_gap = null === $status ? 'package_version_unknown' : $this->reference_gap($status);
+                $reasons[$reference_gap] = 1;
+            }
             return ('none');
         }
-        $manifest = array();
-        foreach ($bundled as $relative_path => $sha256) {
-            $manifest[(string) $relative_path] = is_string($sha256) ? $sha256 : null;
-        }
+
+        $manifest = $bundled['files'];
         foreach ($dev as $relative_path => $sha256) {
             // A missing development file is normal (a release has none).
             if (is_file($dir . '/' . $relative_path)) {
-                $manifest[(string) $relative_path] = is_string($sha256) ? $sha256 : null;
+                $manifest[$relative_path] = $sha256;
             }
         }
-        $label = $name . ' (its own checksum list; reinstall from wordpress.org to be sure)';
+        if (!isset($manifest[self::MANIFEST])) {
+            $present = array_diff($present, array(self::MANIFEST));
+        }
         $this->progress('Checking ' . $name . ' against its own checksum list (' . count($manifest) . " files)\n");
         $this->verify_against_manifest($dir, $manifest, $label, $present, $totals, 'sha256', 'INFO', $metrics);
         return ('bundled');
+    }
+
+    private function read_bundled_manifest($dir, $label, array &$totals, &$metrics, array &$reasons)
+    {
+        $path = $dir . '/' . self::MANIFEST;
+        $status = self::local_reference_status($path);
+        if ('notfound' === $status) {
+            return (null);
+        }
+        if ('invalid' === $status) {
+            $this->validate_reference($dir, $label, null, 'sha256', $totals, $metrics);
+            $reasons['reference_invalid'] = 1;
+            return (null);
+        }
+        $contents = ('ok' === $status) ? @file_get_contents($path) : false;
+        if (false === $contents) {
+            $this->report('ERROR', 'INTEGRITY_NO_REFERENCE', $dir, $label . ': could not read the bundled checksum list');
+            $totals['NO_REFERENCE']++;
+            $reasons['reference_error'] = 1;
+            return (null);
+        }
+
+        $data = json_decode($contents);
+        $manifest = null;
+        $files = array();
+        $dev = array();
+        if ($data instanceof \stdClass && isset($data->files) && $data->files instanceof \stdClass) {
+            $files = (array) $data->files;
+            $dev_value = property_exists($data, 'dev') ? $data->dev : array();
+            $dev = (array) $dev_value;
+            if (!empty($files) && ($dev_value instanceof \stdClass || array() === $dev_value)
+                && array() === array_intersect_key($files, $dev)) {
+                // Validate even development entries absent from this copy,
+                // before any of their paths are used or their sums trusted.
+                $manifest = $files + $dev;
+                foreach ($manifest as &$hash) {
+                    if (!is_string($hash)) {
+                        $hash = null;
+                    }
+                }
+                unset($hash);
+            }
+        }
+        if (!$this->validate_reference($dir, $label, $manifest, 'sha256', $totals, $metrics)) {
+            $reasons['reference_invalid'] = 1;
+            return (null);
+        }
+        return (array('files' => $files, 'dev' => $dev));
     }
 
     private function report_unlisted($dir, $name, array $unlisted, array &$totals)

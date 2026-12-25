@@ -212,6 +212,14 @@ final class Facheiro_Plugin
             if (!isset($options['plugindir'])) {
                 $options['plugindir'] = untrailingslashit(WP_PLUGIN_DIR);
             }
+            if (!isset($options['muplugindir']) && defined('WPMU_PLUGIN_DIR')) {
+                $mu_plugins = untrailingslashit(WPMU_PLUGIN_DIR);
+                // A standard MU-plugin directory is optional. Preserve an
+                // explicit runtime location so the inventory can explain a gap.
+                if (is_dir($mu_plugins) || $mu_plugins !== untrailingslashit(WP_CONTENT_DIR) . '/mu-plugins') {
+                    $options['muplugindir'] = $mu_plugins;
+                }
+            }
         }
         $ctx = new Facheiro\Engine\Context(
             $options,
