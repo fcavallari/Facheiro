@@ -28,7 +28,10 @@ class TimestampScanner extends Scanner
 
     public function init_state()
     {
-        return array('totals' => array('OUTLIER' => 0, 'TIMESTOMP' => 0));
+        return array(
+            'totals' => array('OUTLIER' => 0, 'TIMESTOMP' => 0),
+            'coverage' => array('selected' => 0, 'checked' => 0, 'stat_failed' => 0, 'small_groups' => 0, 'walk_gaps' => 0),
+        );
     }
 
     public function plan(array &$state)
@@ -36,6 +39,7 @@ class TimestampScanner extends Scanner
         require_wordpress_root($this->ctx->root());
         $units = array(array('core' => 1));
         $layout = Layout::of($this->ctx);
+        $state['coverage']['layout_gaps'] = $this->layout_gaps();
         Layout::report_notes($this->ctx, false);
         $package_roots = array();
         foreach ($layout->plugin_dirs as $dir) {
@@ -45,7 +49,13 @@ class TimestampScanner extends Scanner
             $package_roots[] = array($dir . '/themes', 'theme');
         }
         foreach ($package_roots as $package_root) {
-            foreach ((array) @glob($package_root[0] . '/*', GLOB_ONLYDIR) as $package_dir) {
+            $dirs = @glob($package_root[0] . '/*', GLOB_ONLYDIR | GLOB_ERR);
+            if (false === $dirs) {
+                $state['coverage']['walk_gaps']++;
+                // Retain any directories the legacy listing can discover.
+                $dirs = @glob($package_root[0] . '/*', GLOB_ONLYDIR);
+            }
+            foreach ((array) $dirs as $package_dir) {
                 $units[] = array('package' => $package_dir, 'label' => $package_root[1] . ' ' . basename($package_dir));
             }
         }
@@ -55,30 +65,40 @@ class TimestampScanner extends Scanner
     public function run(array $unit, array &$state)
     {
         $root = $this->ctx->root();
+        $unreadable = array();
         if (isset($unit['core'])) {
             ///////////////
             // Core is one group: wp-admin, wp-includes, and root-level PHP files.
             // wp-config.php is excluded - editing it legitimately is routine and it
             // would flag on almost every site.
             //////////////
-            $core_files = array();
-            $unreadable = array();
+            $paths = array();
             foreach (array('wp-admin', 'wp-includes') as $core_dir) {
                 if (is_dir($root . '/' . $core_dir)) {
-                    $core_files = array_merge($core_files, list_files_absolute($root . '/' . $core_dir, $unreadable));
+                    $paths = array_merge($paths, list_files_absolute($root . '/' . $core_dir, $unreadable));
                 }
             }
             $this->report_unreadable($unreadable);
             foreach ((array) @glob($root . '/*.php') as $root_file) {
-                if ('wp-config.php' !== basename($root_file)) {
-                    $core_files[] = $root_file;
+                if ('wp-config.php' !== basename($root_file) && is_file($root_file)) {
+                    $paths[] = $root_file;
                 }
             }
-            $this->analyze_group('core', $core_files, $state['totals']);
+            $observed = $this->analyze_group('core', $paths, $state['totals']);
         } else {
-            $unreadable = array();
-            $this->analyze_group($unit['label'], list_files_absolute($unit['package'], $unreadable), $state['totals']);
+            $paths = list_files_absolute($unit['package'], $unreadable);
+            $observed = $this->analyze_group($unit['label'], $paths, $state['totals']);
             $this->report_unreadable($unreadable);
+        }
+        if (isset($state['coverage'])) {
+            $state['coverage']['selected'] += count($paths);
+            $state['coverage']['stat_failed'] += count($paths) - $observed;
+            $state['coverage']['walk_gaps'] += count($unreadable);
+            if ($observed < self::MIN_GROUP_FILES) {
+                $state['coverage']['small_groups']++;
+            } else {
+                $state['coverage']['checked'] += $observed;
+            }
         }
         return (null);
     }
@@ -96,6 +116,13 @@ class TimestampScanner extends Scanner
         $this->summary('timestamps', $totals,
             'Timestamp scan complete: ' . $totals['OUTLIER'] . ' outliers, ' . $totals['TIMESTOMP']
             . " possible timestomps. Timestamps are leads, not proof - a clean result does not clear a file.\n");
+        if ($this->coverage_enabled()) {
+            $c = isset($state['coverage']) ? $state['coverage'] : null;
+            $this->coverage('files', $c ? $c['selected'] : 0, $c ? $c['checked'] : 0, $c ? array(
+                'stat_failed' => $c['stat_failed'], 'small_groups' => $c['small_groups'],
+                'walk_gaps' => $c['walk_gaps'], 'layout_gaps' => $c['layout_gaps'],
+            ) : array('not_recorded' => 1));
+        }
     }
 
     public static function outlier_limit($group_size)
@@ -116,7 +143,7 @@ class TimestampScanner extends Scanner
             $entries[] = array('path' => $path, 'mtime' => $stat['mtime'], 'ctime' => $stat['ctime']);
         }
         if (count($entries) < self::MIN_GROUP_FILES) {
-            return;
+            return (count($entries));
         }
 
         ///////////////
@@ -194,5 +221,6 @@ class TimestampScanner extends Scanner
                 $totals['TIMESTOMP']++;
             }
         }
+        return ($entry_count);
     }
 }

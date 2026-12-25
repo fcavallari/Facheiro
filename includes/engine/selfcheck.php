@@ -48,10 +48,12 @@ class SelfCheckScanner extends IntegrityScanner
 
     public function init_state()
     {
-        return array(
-            'totals' => array('MODIFIED' => 0, 'MISSING' => 0, 'EXTRA' => 0, 'NO_REFERENCE' => 0, 'UNREADABLE' => 0),
-            'reference' => array(),
-        );
+        $state = parent::init_state();
+        $state['reference'] = array();
+        if (isset($state['coverage'])) {
+            $state['coverage']['metrics'] += array('remote_references' => 0, 'offline_references' => 0, 'bundled_references' => 0);
+        }
+        return ($state);
     }
 
     // The Facheiro copies to verify: the running one, and the one
@@ -89,7 +91,20 @@ class SelfCheckScanner extends IntegrityScanner
     public function run(array $unit, array &$state)
     {
         if (isset($unit['copy'])) {
-            $state['reference'][$unit['copy']] = $this->check_copy($unit['copy'], $state['totals']);
+            $metrics = isset($state['coverage']) ? self::comparison_metrics() : null;
+            $reasons = array();
+            $unreadable_before = $state['totals']['UNREADABLE'];
+            $reference = $this->check_copy($unit['copy'], $state['totals'], $metrics, $reasons);
+            $state['reference'][$unit['copy']] = $reference;
+            if (null !== $metrics) {
+                if ('wordpress.org' === $reference) {
+                    $source = $this->ctx->has('checksumdir') ? 'offline_references' : 'remote_references';
+                    $state['coverage']['metrics'][$source]++;
+                } elseif ('bundled' === $reference) {
+                    $state['coverage']['metrics']['bundled_references']++;
+                }
+                $this->record_package_coverage($state['coverage'], $metrics, $reasons, $state['totals']['UNREADABLE'] - $unreadable_before);
+            }
         } elseif (isset($unit['preflight'])) {
             foreach ($this->ctx->preflight as $check) {
                 call_user_func($check, $this->ctx->reporter);
@@ -106,10 +121,11 @@ class SelfCheckScanner extends IntegrityScanner
         $this->summary('self', $data,
             'Self-check complete: ' . $totals['MODIFIED'] . ' modified, ' . $totals['MISSING'] . ' missing, '
             . $totals['EXTRA'] . ' extra, ' . $totals['UNREADABLE'] . " unreadable\n");
+        $this->finish_package_coverage($state, 'copies', is_wordpress_root($this->ctx->root()));
     }
 
     // Returns which reference was used: wordpress.org, bundled, or none.
-    private function check_copy($dir, array &$totals)
+    private function check_copy($dir, array &$totals, &$metrics, array &$reasons)
     {
         $version = self::read_plugin_version($dir);
         $name = 'Facheiro' . (null === $version ? '' : ' ' . $version);
@@ -123,7 +139,11 @@ class SelfCheckScanner extends IntegrityScanner
             }
             $present[] = $relative_path;
         }
+        $unlisted_before = $totals['NO_REFERENCE'];
         $this->report_unlisted($dir, $name, $unlisted, $totals);
+        if ($totals['NO_REFERENCE'] > $unlisted_before) {
+            $reasons['unlisted_directories'] = $totals['NO_REFERENCE'] - $unlisted_before;
+        }
 
         // The shipped list: release files, plus the development files of a
         // git checkout (only checked when they exist).
@@ -133,6 +153,7 @@ class SelfCheckScanner extends IntegrityScanner
         $present = array_values(array_diff($present, array(self::MANIFEST)));
 
         // 1. wordpress.org (or checksumdir=): the same lookup as any plugin.
+        $reference_gap = 'package_version_unknown';
         if (null !== $version) {
             list($status, $wporg) = $this->fetch_reference_checksums(
                 'https://downloads.wordpress.org/plugin-checksums/' . self::SLUG . '/' . rawurlencode($version) . '.json',
@@ -152,20 +173,25 @@ class SelfCheckScanner extends IntegrityScanner
                     $actual = @hash_file('sha256', $dir . '/' . $relative_path);
                     return !(false !== $actual && hash_equals(strtolower($dev[$relative_path]), $actual));
                 }));
+                $local_manifest = null;
                 if (null !== $bundled && !isset($manifest[self::MANIFEST])) {
                     $present[] = self::MANIFEST;
-                    $manifest[self::MANIFEST] = md5_file($dir . '/' . self::MANIFEST);
+                    $local_manifest = md5_file($dir . '/' . self::MANIFEST);
+                    $manifest[self::MANIFEST] = $local_manifest;
                 }
                 $this->progress('Checking ' . $name . ' against wordpress.org (' . count($manifest) . " files)\n");
-                $this->verify_against_manifest($dir, $manifest, $name, $present, $totals, 'md5', 'INFO');
+                $this->verify_against_manifest($dir, $manifest, $name, $present, $totals, 'md5', 'INFO', $metrics,
+                    null !== $local_manifest ? self::MANIFEST : null);
                 return ('wordpress.org');
             }
+            $reference_gap = $this->reference_gap($status);
         }
 
         // 2. The list shipped with the plugin.
         if (null === $bundled) {
             $this->report('INFO', 'INTEGRITY_NO_REFERENCE', $dir, $name . ': no checksum list to verify its own files against');
             $totals['NO_REFERENCE']++;
+            $reasons[$reference_gap] = 1;
             return ('none');
         }
         $manifest = array();
@@ -180,7 +206,7 @@ class SelfCheckScanner extends IntegrityScanner
         }
         $label = $name . ' (its own checksum list; reinstall from wordpress.org to be sure)';
         $this->progress('Checking ' . $name . ' against its own checksum list (' . count($manifest) . " files)\n");
-        $this->verify_against_manifest($dir, $manifest, $label, $present, $totals, 'sha256', 'INFO');
+        $this->verify_against_manifest($dir, $manifest, $label, $present, $totals, 'sha256', 'INFO', $metrics);
         return ('bundled');
     }
 

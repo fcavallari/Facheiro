@@ -74,6 +74,7 @@ function facheiro_cli_main(array $argv)
         echo "Options:\n";
         echo "  scandirectory=/path   Directory to scan for malware (default: current directory)\n";
         echo "  allfiles=1            Scan every file, not just known-risky extensions\n";
+        echo "  coverage=1            Report coverage and gaps for each scan stage\n";
         echo "  dryrun=1              Report what would be cleaned without writing any file\n";
         echo "  scancron=1            Scan the current user's crontab for known malicious entries\n";
         echo "  scanlog=/path         Scan an access log (file or directory of logs, .gz supported)\n";

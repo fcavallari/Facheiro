@@ -1,7 +1,7 @@
 <?php
 // Resumability check: run scanall one unit per "request" with an expired
 // deadline and serialised state, and compare the findings with one
-// uninterrupted run. Usage: php tests/chunking.php /path/to/wp-root [logdir]
+// uninterrupted run. Usage: php tests/chunking.php /path/to/wp-root [logdir] [--coverage]
 require_once dirname(__DIR__) . '/includes/engine/load.php';
 use Facheiro\Engine\Context; use Facheiro\Engine\BaseReporter; use Facheiro\Engine\Runner;
 use Facheiro\Engine\Scanner; use Facheiro\Engine\CurlHttp; use Facheiro\Engine\MysqliDb;
@@ -14,7 +14,8 @@ class CollectReporter extends BaseReporter {
     public function fatal($m) { $this->lines[] = 'fatal:' . $m; }
 }
 $opts = array('scandirectory' => $argv[1], 'scanall' => 1, 'checksumdir' => sys_get_temp_dir());
-if (isset($argv[2])) { $opts['scanlog'] = $argv[2]; }
+if (isset($argv[2]) && '--coverage' !== $argv[2]) { $opts['scanlog'] = $argv[2]; }
+if (in_array('--coverage', $argv, true)) { $opts['coverage'] = 1; }
 
 function run_full($opts) {
     $r = new CollectReporter();

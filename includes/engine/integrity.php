@@ -27,7 +27,11 @@ class IntegrityScanner extends Scanner
 
     public function init_state()
     {
-        return array('totals' => array('MODIFIED' => 0, 'MISSING' => 0, 'EXTRA' => 0, 'NO_REFERENCE' => 0, 'UNREADABLE' => 0));
+        $state = array('totals' => array('MODIFIED' => 0, 'MISSING' => 0, 'EXTRA' => 0, 'NO_REFERENCE' => 0, 'UNREADABLE' => 0));
+        if ($this->coverage_enabled()) {
+            $state['coverage'] = array('selected' => 0, 'checked' => 0, 'reasons' => array(), 'metrics' => self::comparison_metrics());
+        }
+        return ($state);
     }
 
     public function plan(array &$state)
@@ -47,7 +51,7 @@ class IntegrityScanner extends Scanner
         $units = array(array('core' => 1));
         $own = $this->ctx->has('noselfcheck') ? array() : SelfCheckScanner::copies($this->ctx);
         foreach ($layout->plugin_dirs as $plugins) {
-            foreach ((array) @glob($plugins . '/*', GLOB_ONLYDIR) as $plugin_dir) {
+            foreach ($this->package_directories($plugins, $state) as $plugin_dir) {
                 // Facheiro's own copy is the self-check's job.
                 $real = @realpath($plugin_dir);
                 if (false !== $real && in_array(rtrim(str_replace('\\', '/', $real), '/'), $own, true)) {
@@ -58,10 +62,10 @@ class IntegrityScanner extends Scanner
         }
         $theme_dirs = array();
         foreach ($layout->content_dirs as $content) {
-            $theme_dirs = array_merge($theme_dirs, (array) @glob($content . '/themes/*', GLOB_ONLYDIR));
+            $theme_dirs = array_merge($theme_dirs, $this->package_directories($content . '/themes', $state));
         }
         if (count($theme_dirs) > 0 && !class_exists('ZipArchive')) {
-            $units[] = array('themes_unavailable' => 1);
+            $units[] = array('themes_unavailable' => count($theme_dirs));
         } else {
             foreach ($theme_dirs as $theme_dir) {
                 $units[] = array('theme' => $theme_dir);
@@ -71,21 +75,42 @@ class IntegrityScanner extends Scanner
         return ($units);
     }
 
+    private function package_directories($root, array &$state)
+    {
+        if (isset($state['coverage']) && is_dir($root)) {
+            $directories = @glob($root . '/*', GLOB_ONLYDIR | GLOB_ERR);
+            if (false !== $directories) {
+                return ($directories);
+            }
+            $reasons = &$state['coverage']['reasons'];
+            $reasons['walk_gaps'] = (isset($reasons['walk_gaps']) ? $reasons['walk_gaps'] : 0) + 1;
+        }
+        return ((array) @glob($root . '/*', GLOB_ONLYDIR));
+    }
+
     public function run(array $unit, array &$state)
     {
         $root = $this->ctx->root();
         $totals = &$state['totals'];
+        $metrics = isset($state['coverage']) ? self::comparison_metrics() : null;
+        $unreadable_before = $totals['UNREADABLE'];
+        $selected = 1;
+        $reasons = array();
         if (isset($unit['core'])) {
-            $this->check_core($root, $totals);
+            $reason = $this->check_core($root, $totals, $metrics);
         } elseif (isset($unit['plugin'])) {
-            $this->check_plugin($unit['plugin'], $totals);
+            $reason = $this->check_plugin($unit['plugin'], $totals, $metrics);
         } elseif (isset($unit['themes_unavailable'])) {
             $content = Layout::of($this->ctx)->content_dir();
             $this->report('ERROR', 'INTEGRITY_NO_REFERENCE', (null === $content ? $root . '/wp-content' : $content) . '/themes', 'themes: PHP zip extension not available, themes were NOT verified');
             $totals['NO_REFERENCE']++;
+            $reason = 'zip_unavailable';
+            $selected = $unit['themes_unavailable'];
         } elseif (isset($unit['theme'])) {
-            $this->check_theme($unit['theme'], $totals);
+            $reason = $this->check_theme($unit['theme'], $totals, $metrics);
         } elseif (isset($unit['loose'])) {
+            $reason = 'no_package_reference';
+            $selected = 0;
             // Single-file plugins (e.g. hello.php) sit directly in the plugins dir
             // and carry no per-directory manifest.
             foreach (Layout::of($this->ctx)->plugin_dirs as $plugins) {
@@ -95,8 +120,17 @@ class IntegrityScanner extends Scanner
                     }
                     $this->report('INFO', 'INTEGRITY_NO_REFERENCE', $loose_plugin, 'single-file plugin: no checksum manifest to verify against');
                     $totals['NO_REFERENCE']++;
+                    $selected++;
                 }
             }
+        } else {
+            return (null);
+        }
+        if (null !== $metrics && $selected > 0) {
+            if (null !== $reason) {
+                $reasons[$reason] = $selected;
+            }
+            $this->record_package_coverage($state['coverage'], $metrics, $reasons, $totals['UNREADABLE'] - $unreadable_before, $selected);
         }
         return (null);
     }
@@ -108,9 +142,62 @@ class IntegrityScanner extends Scanner
             'Integrity scan complete: ' . $totals['MODIFIED'] . ' modified, ' . $totals['MISSING'] . ' missing, '
             . $totals['EXTRA'] . ' extra, ' . $totals['UNREADABLE'] . ' unreadable, '
             . $totals['NO_REFERENCE'] . " without reference checksums\n");
+        $this->finish_package_coverage($state, 'packages', true);
     }
 
-    private function check_core($root, array &$totals)
+    protected static function comparison_metrics()
+    {
+        return array('manifest_entries' => 0, 'hashes_compared' => 0, 'missing_files' => 0, 'invalid_reference_entries' => 0);
+    }
+
+    protected function record_package_coverage(array &$coverage, array $metrics, array $reasons, $unreadable, $selected = 1)
+    {
+        if ($unreadable > 0) {
+            $reasons['unreadable'] = $unreadable;
+        }
+        if ($metrics['invalid_reference_entries'] > 0) {
+            $reasons['reference_entry_invalid'] = $metrics['invalid_reference_entries'];
+        }
+        if (empty($reasons) && 0 === $metrics['manifest_entries']) {
+            $reasons['reference_error'] = $selected;
+        }
+        $coverage['selected'] += $selected;
+        if (empty($reasons)) {
+            $coverage['checked'] += $selected;
+        }
+        foreach ($metrics as $name => $count) {
+            $coverage['metrics'][$name] += $count;
+        }
+        foreach ($reasons as $name => $count) {
+            $coverage['reasons'][$name] = (isset($coverage['reasons'][$name]) ? $coverage['reasons'][$name] : 0) + $count;
+        }
+    }
+
+    protected function finish_package_coverage(array $state, $unit, $wordpress_scope)
+    {
+        if (!$this->coverage_enabled()) {
+            return;
+        }
+        if (!isset($state['coverage'])) {
+            $this->coverage($unit, 0, 0, array('coverage_state_unavailable' => 1));
+            return;
+        }
+        $coverage = $state['coverage'];
+        if ($wordpress_scope && ($gaps = $this->layout_gaps()) > 0) {
+            $coverage['reasons']['layout'] = $gaps;
+        }
+        $this->coverage($unit, $coverage['selected'], $coverage['checked'], $coverage['reasons'], $coverage['metrics']);
+    }
+
+    protected function reference_gap($status)
+    {
+        if ('notfound' === $status) {
+            return ($this->ctx->has('checksumdir') ? 'offline_reference_missing' : 'remote_reference_missing');
+        }
+        return ('reference_error');
+    }
+
+    private function check_core($root, array &$totals, &$metrics)
     {
         ///////////////
         // Core: checksums come per version+locale. Bundled themes/plugins under
@@ -129,7 +216,7 @@ class IntegrityScanner extends Scanner
         if (null === $wp_version || !self::is_safe_version($wp_version)) {
             $this->report('ERROR', 'INTEGRITY_NO_REFERENCE', $version_file, 'could not read the core version');
             $totals['NO_REFERENCE']++;
-            return;
+            return ('package_version_unknown');
         }
 
         $locale = self::core_locale($this->ctx, $version_php);
@@ -151,7 +238,7 @@ class IntegrityScanner extends Scanner
                 'core ' . $wp_version . ' (' . $locale . '): no reference checksums available (' . $why . ')'
                 . ('notfound' === $status ? '' : ' - core files were NOT verified'));
             $totals['NO_REFERENCE']++;
-            return;
+            return ($this->reference_gap($status));
         }
 
         $this->progress('Checking core ' . $wp_version . ('en_US' === $locale ? '' : ' ' . $locale) . ' (' . count($data['checksums']) . " files)\n");
@@ -174,7 +261,7 @@ class IntegrityScanner extends Scanner
                 $present[] = basename($root_file);
             }
         }
-        $restorable = $this->verify_against_manifest($root, $manifest, 'core ' . $wp_version, $present, $totals);
+        $restorable = $this->verify_against_manifest($root, $manifest, 'core ' . $wp_version, $present, $totals, 'md5', 'LOW', $metrics);
         if ($this->ctx->has('restore') && count($restorable) > 0) {
             if ('en_US' !== $locale) {
                 $this->progress("Restore of non-en_US core packages is not supported yet; skipping core restore.\n");
@@ -187,7 +274,7 @@ class IntegrityScanner extends Scanner
         }
     }
 
-    private function check_plugin($plugin_dir, array &$totals)
+    private function check_plugin($plugin_dir, array &$totals, &$metrics)
     {
         ///////////////
         // Plugins: one manifest per slug+version. A 404 means the plugin or the
@@ -199,7 +286,7 @@ class IntegrityScanner extends Scanner
         if (null === $version) {
             $this->report('INFO', 'INTEGRITY_NO_REFERENCE', $plugin_dir, 'plugin ' . $slug . ': could not determine the installed version');
             $totals['NO_REFERENCE']++;
-            return;
+            return ('package_version_unknown');
         }
 
         list($status, $data) = $this->fetch_reference_checksums(
@@ -209,14 +296,14 @@ class IntegrityScanner extends Scanner
         if ('notfound' === $status) {
             $this->report('INFO', 'INTEGRITY_NO_REFERENCE', $plugin_dir, 'plugin ' . $slug . ' ' . $version . ': not in the wordpress.org checksum archive (custom/premium plugin, or version not archived)');
             $totals['NO_REFERENCE']++;
-            return;
+            return ($this->reference_gap($status));
         }
         if ('ok' !== $status || empty($data['files']) || !is_array($data['files'])) {
             // Not "no such plugin" (that was the branch above): the lookup
             // itself failed, so the plugin was not verified.
             $this->report('ERROR', 'INTEGRITY_NO_REFERENCE', $plugin_dir, 'plugin ' . $slug . ' ' . $version . ': could not fetch reference checksums - its files were NOT verified');
             $totals['NO_REFERENCE']++;
-            return;
+            return ($this->reference_gap($status));
         }
 
         $this->progress('Checking plugin ' . $slug . ' ' . $version . ' (' . count($data['files']) . " files)\n");
@@ -225,7 +312,7 @@ class IntegrityScanner extends Scanner
             $manifest[$relative_path] = isset($sums['md5']) ? $sums['md5'] : null;
         }
         $restorable = $this->verify_against_manifest($plugin_dir, $manifest, 'plugin ' . $slug . ' ' . $version,
-            $this->package_files($plugin_dir, $plugin_dir, 'plugin ' . $slug . ' ' . $version, $totals), $totals);
+            $this->package_files($plugin_dir, $plugin_dir, 'plugin ' . $slug . ' ' . $version, $totals), $totals, 'md5', 'LOW', $metrics);
         if ($this->ctx->has('restore') && count($restorable) > 0) {
             $this->restore_package_files($plugin_dir,
                 'https://downloads.wordpress.org/plugin/' . rawurlencode($slug) . '.' . rawurlencode($version) . '.zip',
@@ -234,7 +321,7 @@ class IntegrityScanner extends Scanner
         }
     }
 
-    private function check_theme($theme_dir, array &$totals)
+    private function check_theme($theme_dir, array &$totals, &$metrics)
     {
         ///////////////
         // Themes: wordpress.org publishes no theme checksums, so the reference
@@ -246,7 +333,7 @@ class IntegrityScanner extends Scanner
         if (null === $version) {
             $this->report('INFO', 'INTEGRITY_NO_REFERENCE', $theme_dir, 'theme ' . $slug . ': could not determine the installed version');
             $totals['NO_REFERENCE']++;
-            return;
+            return ('package_version_unknown');
         }
 
         list($zip_path, $is_temp, $status) = $this->acquire_package_zip(
@@ -256,22 +343,23 @@ class IntegrityScanner extends Scanner
         if ('notfound' === $status) {
             $this->report('INFO', 'INTEGRITY_NO_REFERENCE', $theme_dir, 'theme ' . $slug . ' ' . $version . ': not in the wordpress.org theme directory (custom/premium/child theme, or version not archived)');
             $totals['NO_REFERENCE']++;
-            return;
+            return ($this->reference_gap($status));
         }
         if ('ok' !== $status) {
             $this->report('ERROR', 'INTEGRITY_NO_REFERENCE', $theme_dir, 'theme ' . $slug . ' ' . $version . ': could not fetch the official theme package - its files were NOT verified');
             $totals['NO_REFERENCE']++;
-            return;
+            return ($this->reference_gap($status));
         }
 
-        $manifest = self::manifest_from_zip($zip_path, $slug . '/');
+        $unreadable_entries = 0;
+        $manifest = self::manifest_from_zip($zip_path, $slug . '/', $unreadable_entries);
         if (null === $manifest || 0 === count($manifest)) {
             $this->report('ERROR', 'INTEGRITY_NO_REFERENCE', $theme_dir, 'theme ' . $slug . ' ' . $version . ': could not read the official theme package - its files were NOT verified');
             $totals['NO_REFERENCE']++;
         } else {
             $this->progress('Checking theme ' . $slug . ' ' . $version . ' (' . count($manifest) . " files)\n");
             $restorable = $this->verify_against_manifest($theme_dir, $manifest, 'theme ' . $slug . ' ' . $version,
-                $this->package_files($theme_dir, $theme_dir, 'theme ' . $slug . ' ' . $version, $totals), $totals);
+                $this->package_files($theme_dir, $theme_dir, 'theme ' . $slug . ' ' . $version, $totals), $totals, 'md5', 'LOW', $metrics);
             if ($this->ctx->has('restore') && count($restorable) > 0) {
                 $this->restore_items_from_zip($zip_path, $slug . '/', $theme_dir, $restorable, 'theme ' . $slug . ' ' . $version);
             }
@@ -279,6 +367,11 @@ class IntegrityScanner extends Scanner
         if ($is_temp) {
             @unlink($zip_path);
         }
+        if (null !== $metrics) {
+            $metrics['manifest_entries'] += $unreadable_entries;
+            $metrics['invalid_reference_entries'] += $unreadable_entries;
+        }
+        return (empty($manifest) ? 'reference_error' : null);
     }
 
     ///////////////
@@ -381,7 +474,7 @@ class IntegrityScanner extends Scanner
         return array($zip_path, true, 'ok');
     }
 
-    public static function manifest_from_zip($zip_path, $zip_prefix)
+    public static function manifest_from_zip($zip_path, $zip_prefix, &$unreadable_entries = 0)
     {
         if (!class_exists('ZipArchive')) {
             return (null);
@@ -399,6 +492,7 @@ class IntegrityScanner extends Scanner
             }
             $content = $zip->getFromIndex($i);
             if (false === $content) {
+                $unreadable_entries++;
                 continue;
             }
             $manifest[substr($entry_name, strlen($zip_prefix))] = md5($content);
@@ -419,7 +513,7 @@ class IntegrityScanner extends Scanner
         return (false);
     }
 
-    protected function verify_against_manifest($base_dir, $manifest, $label, $present_files, array &$totals, $algo = 'md5', $missing_severity = 'LOW')
+    protected function verify_against_manifest($base_dir, $manifest, $label, $present_files, array &$totals, $algo = 'md5', $missing_severity = 'LOW', &$metrics = null, $local_reference = null)
     {
         ///////////////
         // $manifest maps package-relative paths to expected hash(es) ($algo:
@@ -437,7 +531,18 @@ class IntegrityScanner extends Scanner
             // package: nothing outside $base_dir is ever read, reported or
             // restored because of an entry here.
             //////////////
-            if (!self::is_safe_relative_path($relative_path)) {
+            $safe_path = self::is_safe_relative_path($relative_path);
+            // The self-check may compare its own manifest with a local hash,
+            // which does not give that file independent coverage.
+            $track_coverage = null !== $metrics && $relative_path !== $local_reference;
+            if ($track_coverage) {
+                $metrics['manifest_entries']++;
+                $valid_reference = $safe_path && self::has_valid_digest($expected, $algo === 'sha256' ? 64 : 32);
+                if (!$valid_reference) {
+                    $metrics['invalid_reference_entries']++;
+                }
+            }
+            if (!$safe_path) {
                 $this->report('ERROR', 'INTEGRITY_NO_REFERENCE', $base_dir, $label . ': reference manifest entry "' . $relative_path . '" is not a plain relative path, ignored');
                 $totals['NO_REFERENCE']++;
                 continue;
@@ -446,6 +551,9 @@ class IntegrityScanner extends Scanner
             if (!is_file($full_path)) {
                 $this->report($missing_severity, 'INTEGRITY_MISSING', $full_path, $label . ': file from the official package is missing');
                 $totals['MISSING']++;
+                if ($track_coverage && $valid_reference) {
+                    $metrics['missing_files']++;
+                }
                 $restorable[] = array('rel' => $relative_path, 'expected' => $expected);
                 continue;
             }
@@ -458,6 +566,9 @@ class IntegrityScanner extends Scanner
                 $this->report('ERROR', 'INTEGRITY_UNREADABLE', $full_path, $label . ': cannot read the file to verify its checksum');
                 $totals['UNREADABLE']++;
                 continue;
+            }
+            if ($track_coverage && $valid_reference) {
+                $metrics['hashes_compared']++;
             }
 
             if (null === $expected || !self::md5_in_list($actual_md5, $expected)) {
@@ -498,6 +609,16 @@ class IntegrityScanner extends Scanner
         // zip; EXTRA files are never touched - deleting unknown files is the
         // operator's call, not this tool's.
         return ($restorable);
+    }
+
+    private static function has_valid_digest($expected, $length)
+    {
+        foreach ((array) $expected as $digest) {
+            if (is_string($digest) && strlen($digest) === $length && preg_match('/^[a-f0-9]+$/iD', $digest)) {
+                return (true);
+            }
+        }
+        return (false);
     }
 
     private function quarantine_original($target, $relative_path, $label)

@@ -216,6 +216,54 @@ head -c 2200000 /dev/zero | tr '\0' 'a' > "$BIGJS/bundle.js"
 printf '<?php echo 1;\n' > "$UNREAD/locked.php"; chmod 000 "$UNREAD/locked.php"
 ln -s "$WORK/nonexistent.php" "$UNREAD/dangling.php"
 sig_check "oversized js is INFO"            0 'INFO,FILE_TOO_LARGE,.*bundle\.js,larger than the 2 MB' '' dryrun=1 "scandirectory=$BIGJS"
+sig_check "coverage reports skipped JS"     0 '"scan":"signatures".*"too_large":1.*"complete":false' '' dryrun=1 coverage=1 format=json "scandirectory=$BIGJS"
+sig_check "coverage opt in only"             0 'FILE_TOO_LARGE' '"scan":"\(coverage_\)\{0,1\}signatures"' dryrun=1 format=json "scandirectory=$BIGJS"
+COVER="$WORK/coverage"
+mkdir -p "$COVER"
+sig_check "empty selection is inconclusive" 0 '"selected":0.*"complete":false' '' dryrun=1 coverage=1 format=json "scandirectory=$COVER"
+for i in $(seq 1 201); do printf '<?php /* benign */' > "$COVER/$i.php"; done
+sig_check "coverage survives chunks"        0 '"selected":201,"checked":201.*"complete":true' '' dryrun=1 coverage=1 format=json "scandirectory=$COVER"
+GAP_WP="$WORK/coverage-wordpress"
+mkdir -p "$GAP_WP/wp-includes"
+printf "<?php\n\$wp_version = '6.5.2';\n" > "$GAP_WP/wp-includes/version.php"
+sig_check "coverage includes layout errors" 2 '"scan":"coverage_signatures".*"selected":1,"checked":1.*"complete":false.*"layout_gaps":1' '"scan":"signatures".*"complete":true' dryrun=1 coverage=1 format=json "scandirectory=$GAP_WP"
+mkdir -p "$GAP_WP/wp-content/plugins"
+sig_check "coverage core without reference" 0 '"scan":"coverage_integrity".*"selected":1,"checked":0.*"complete":false.*"offline_reference_missing":1' '' scanintegrity=1 coverage=1 format=json "checksumdir=$EMPTY" "scandirectory=$GAP_WP"
+for i in $(seq 1 9); do mkdir "$GAP_WP/not-a-file-$i.php"; done
+sig_check "coverage small timestamp group" 0 '"scan":"coverage_timestamps".*"selected":1,"checked":0.*"complete":false.*"small_groups":1' '' scantimes=1 coverage=1 format=json "scandirectory=$GAP_WP"
+printf '<?php /* benign outside the scan root */\n' > "$WORK/wp-config.php"
+out="$(cd "$GAP_WP" && php "$NEW" dryrun=1 coverage=1 format=json scandirectory=. 2>/dev/null)"; rc=$?
+if [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '"scan":"coverage_signatures".*"complete":false.*"external_config":1'; then
+    PASS=$((PASS+1)); echo "PASS  coverage reports external config with a relative root"
+else
+    FAIL=$((FAIL+1)); echo "FAIL  relative root coverage: $out"
+fi
+rm "$WORK/wp-config.php"
+NORMALIZE="$WORK/normalize-coverage"
+mkdir "$NORMALIZE"
+{ printf '<?php /*'; head -c 1200 /dev/zero | tr '\0' 'a'; printf '*/\n'; } > "$NORMALIZE/comment.php"
+out="$(php -d pcre.jit=0 -d pcre.backtrack_limit=100 "$NEW" dryrun=1 coverage=1 format=json "scandirectory=$NORMALIZE" 2>/dev/null)"; rc=$?
+if [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q '"scan":"coverage_signatures".*"checked":0.*"complete":false.*"regex_incomplete":1'; then
+    PASS=$((PASS+1)); echo "PASS  coverage reports normalization interrupted by PCRE"
+else
+    FAIL=$((FAIL+1)); echo "FAIL  normalization coverage: $out"
+fi
+printf '%s\n' '192.0.2.12 - - [10/Dec/2026:10:10:00 +0000] "GET / HTTP/1.1" 200 10 "-" "test-client"' > "$WORK/coverage-access.log"
+if php "$REPO/tests/chunking.php" "$GAP_WP" "$WORK/coverage-access.log" --coverage; then
+    PASS=$((PASS+1))
+else
+    FAIL=$((FAIL+1))
+fi
+if php "$REPO/tests/log-coverage.php"; then
+    PASS=$((PASS+1))
+else
+    FAIL=$((FAIL+1))
+fi
+if php "$REPO/tests/log-precision.php"; then
+    PASS=$((PASS+1))
+else
+    FAIL=$((FAIL+1))
+fi
 sig_check "oversized php is ERROR"          2 'ERROR,FILE_TOO_LARGE,.*padded\.php,.*review it by hand' '' dryrun=1 "scandirectory=$BIGPHP"
 sig_check "oversized json event"            2 '"type":"FILE_TOO_LARGE"' '' dryrun=1 format=json "scandirectory=$BIGPHP"
 if [ -r "$UNREAD/locked.php" ]; then

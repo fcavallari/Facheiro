@@ -677,8 +677,9 @@ final class Signatures
     // The result is only matched, never written anywhere; a failing regex
     // returns the input unchanged, so the second look is simply skipped.
     //////////////
-    public static function normalize_code($buffer)
+    public static function normalize_code($buffer, &$complete = null)
     {
+        $complete = false;
         // Block comments, then line comments that start a line or follow
         // code punctuation ('php://input' and '#fff' inside strings stay;
         // PHP 8 attributes #[...] are not comments).
@@ -696,15 +697,22 @@ final class Signatures
         }
         // $f = 'ev'; $f .= 'al'; becomes $f = 'eval'; (a bounded number of
         // rounds, each one gluing one append onto the assignment before it).
+        $complete = true;
         for ($round = 0; $round < 16; $round++) {
             $glued = preg_replace('~(\$[\w\x80-\xff]{1,40})\s*=\s*([\'"])((?:(?!\2)[^\\\\]){0,400}+)\2\s*;\s*\1\s*\.=\s*\2~', '$1 = $2$3', $joined);
-            if (null === $glued || $glued === $joined) {
+            if (null === $glued) {
+                // Keep the existing partial result for matching.
+                $complete = false;
+                break;
+            }
+            if ($glued === $joined) {
                 break;
             }
             $joined = $glued;
         }
         // ${"_POST"} (once the split string is joined) is $_POST.
         $named = preg_replace('~(\$)\{\s*[\'"](_(?:GET|POST|REQUEST|COOKIE|SERVER|FILES))[\'"]\s*\}~', '$1$2', $joined);
+        $complete = $complete && null !== $named;
         return ((null === $named) ? $buffer : $named);
     }
 
@@ -742,9 +750,9 @@ final class Signatures
 
     ///////////////
     // Access log IoC signatures.
-    // Each signature matches one line of a common/combined format access log.
-    // "threshold" hides findings until that many hits are seen: a single POST to
-    // wp-login.php is normal traffic, five hundred of them is a brute force.
+    // Each pattern sees only the method and target of a Common/Combined
+    // request. With path_only, the target excludes the query string.
+    // Thresholds above one apply within a moving time window.
     // Findings report as MEDIUM (attack attempts) unless the signature sets
     // "severity" - traffic to a shell already on disk is HIGH.
     //////////////
@@ -753,6 +761,7 @@ final class Signatures
         return array(
             array(
                 'name'        => 'access.uploads.php',
+                'path_only'   => true,
                 'pattern'     => '@"(?:GET|POST|HEAD) /[^"\s]*wp-content/uploads/[^"\s]*\.ph(?:p[34578]?|tml|ps|t)\b@i',
                 'threshold'   => 1,
                 'severity'    => 'HIGH',
@@ -760,6 +769,7 @@ final class Signatures
             ),
             array(
                 'name'        => 'access.webshell.names',
+                'path_only'   => true,
                 'pattern'     => '@"(?:GET|POST|HEAD) /[^"\s]*(?:wso\d*|filesman|alfa(?:-rex|_data)?|b374k|c99(?:shell)?|r57|indoxploit|mini_?shell|webshell|priv8)[^"\s]*\.ph@i',
                 'threshold'   => 1,
                 'severity'    => 'HIGH',
@@ -767,12 +777,14 @@ final class Signatures
             ),
             array(
                 'name'        => 'access.adminer',
+                'path_only'   => true,
                 'pattern'     => '@"(?:GET|POST) /[^"\s]*adminer[^"\s]*\.php@i',
                 'threshold'   => 1,
                 'description' => 'Request to an Adminer database client. Attackers drop it to reuse the credentials from wp-config.php against the database.',
             ),
             array(
                 'name'        => 'access.wp-file-manager.rce',
+                'path_only'   => true,
                 'pattern'     => '@wp-file-manager/lib/php/connector\.minimal\.php@i',
                 'threshold'   => 1,
                 'description' => 'Request to wp-file-manager connector.minimal.php, exploited for unauthenticated file upload (CVE-2020-25213).',
@@ -791,12 +803,14 @@ final class Signatures
             ),
             array(
                 'name'        => 'access.setup-config',
+                'path_only'   => true,
                 'pattern'     => '@"(?:GET|POST) /[^"\s]*wp-admin/(?:setup-config|install)\.php@i',
                 'threshold'   => 1,
                 'description' => 'Access to the WordPress installer/setup-config, used to take over half-finished or broken installs.',
             ),
             array(
                 'name'        => 'access.env.probe',
+                'path_only'   => true,
                 'pattern'     => '@"(?:GET|POST) /[^"\s]*\.env(?:\.\w+)?["\s]@i',
                 'threshold'   => 1,
                 'description' => 'Probe for a .env file, hunting for exposed credentials.',
@@ -827,15 +841,17 @@ final class Signatures
             ),
             array(
                 'name'        => 'access.xmlrpc.flood',
+                'path_only'   => true,
                 'pattern'     => '@"POST /[^"\s]*xmlrpc\.php@i',
                 'threshold'   => 50,
                 'description' => 'High volume of xmlrpc.php POSTs, typically credential brute forcing via system.multicall or pingback abuse.',
             ),
             array(
                 'name'        => 'access.wp-login.bruteforce',
+                'path_only'   => true,
                 'pattern'     => '@"POST /[^"\s]*wp-login\.php@i',
                 'threshold'   => 50,
-                'description' => 'High volume of wp-login.php POSTs, a login brute force.',
+                'description' => 'Burst of wp-login.php POSTs, consistent with possible login brute force.',
             ),
         );
     }

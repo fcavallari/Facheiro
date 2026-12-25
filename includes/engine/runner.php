@@ -55,7 +55,8 @@ final class Runner
             case 'scanlog':
                 $log_state = Scanner::run_all(new LogScanner($ctx, $ctx->get('scanlog')));
                 if ($ctx->has('correlate')) {
-                    Scanner::run_all(new CorrelateScanner($ctx, $ctx->get('scandirectory'), $log_state['flagged'], $ctx->correlation_window()));
+                    Scanner::run_all(new CorrelateScanner($ctx, $ctx->get('scandirectory'), $log_state['flagged_seconds'],
+                        $ctx->correlation_window(), $log_state['correlation_incomplete']));
                 }
                 return;
             case 'selfcheck':
@@ -131,6 +132,12 @@ final class Runner
         return (isset($labels[$stage]) ? $labels[$stage] : $stage);
     }
 
+    public static function coverage_stage_name($stage)
+    {
+        $names = array('quick' => 'quickscan', 'logs' => 'scanlog');
+        return (isset($names[$stage]) ? $names[$stage] : $stage);
+    }
+
     // Build the scanner for a scanall stage. $states holds the finished
     // states of earlier stages (correlate needs the log stage's result).
     public static function make_stage(Context $ctx, $stage, array $states)
@@ -151,8 +158,12 @@ final class Runner
             case 'logs':
                 return (new LogScanner($ctx, $ctx->get('scanlog')));
             case 'correlate':
-                $flagged = isset($states['logs']['flagged']) ? $states['logs']['flagged'] : array();
-                return (new CorrelateScanner($ctx, $ctx->root(), $flagged, $ctx->correlation_window()));
+                if (isset($states['logs']['flagged'])) {
+                    throw new Fatal('the saved access log scan uses approximate timestamps; start a new scan');
+                }
+                $flagged = isset($states['logs']['flagged_seconds']) ? $states['logs']['flagged_seconds'] : array();
+                return (new CorrelateScanner($ctx, $ctx->root(), $flagged, $ctx->correlation_window(),
+                    !empty($states['logs']['correlation_incomplete'])));
             case 'signatures':
                 return (new SignatureScanner($ctx, $ctx->root()));
         }

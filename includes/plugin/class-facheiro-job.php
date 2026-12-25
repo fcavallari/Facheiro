@@ -113,6 +113,7 @@ final class Facheiro_Job
         $wpdb->query('DELETE FROM `' . Facheiro_Plugin::findings_table() . '`'); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table (name from the base prefix, never user input); one report is kept.
 
         $options['scanall'] = 1;
+        $options['coverage'] = 1;
         $options['scandirectory'] = untrailingslashit(ABSPATH);
         $probe = Facheiro_Plugin::make_context($options, new Facheiro_Store_Reporter($id, array()), $work_dir);
         try {
@@ -181,7 +182,9 @@ final class Facheiro_Job
         self::watch($job);
 
         $reporter = new Facheiro_Store_Reporter($job['id'], $job['counts']);
-        $ctx = Facheiro_Plugin::make_context($job['options'], $reporter, self::work_dir($job['id']));
+        $options = $job['options'];
+        $options['coverage'] = 1;
+        $ctx = Facheiro_Plugin::make_context($options, $reporter, self::work_dir($job['id']));
 
         try {
             while (microtime(true) < $deadline) {
@@ -205,7 +208,7 @@ final class Facheiro_Job
                     $scanner->finish($job['state']);
                     self::require_stored($reporter);
                     $job['states'][$stage] = $job['state'];
-                    $job['summaries'] = array_merge($job['summaries'], $reporter->summaries());
+                    $job['summaries'] = array_merge($job['summaries'] ?? array(), $reporter->summaries());
                     $job['stage_index']++;
                     $job['queue'] = null;
                     $job['state'] = array();
@@ -244,12 +247,10 @@ final class Facheiro_Job
             $job = $e->job;
         } catch (Facheiro\Engine\Fatal $e) {
             $job['error'] = $e->getMessage();
-            $job['counts'] = $reporter->counts();
-            $job = self::finish_failed($job);
+            $job = self::finish_failed($job, $reporter);
         } catch (Throwable $e) { // phpcs:ignore PHPCompatibility.Classes.NewClasses.throwableFound -- plugin side requires PHP 7.2.
             $job['error'] = get_class($e) . ': ' . $e->getMessage();
-            $job['counts'] = $reporter->counts();
-            $job = self::finish_failed($job);
+            $job = self::finish_failed($job, $reporter);
         }
 
         self::$stepping = false;
@@ -275,8 +276,10 @@ final class Facheiro_Job
         }
     }
 
-    private static function finish_failed(array $job)
+    private static function finish_failed(array $job, Facheiro_Store_Reporter $reporter)
     {
+        $job['counts'] = $reporter->counts();
+        $job['summaries'] = array_merge($job['summaries'] ?? array(), $reporter->summaries());
         try {
             return self::complete($job, 'failed');
         } catch (Facheiro_Job_Stopped $e) {

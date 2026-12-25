@@ -97,6 +97,10 @@ async function adminLogin(page) {
 	console.log('scan took', Math.round((Date.now() - startedAt) / 1000), 's');
 	console.log((await rec.textContent('.last')).trim(), '|', (await rec.textContent('.counts')).replace(/\s+/g, ' ').trim());
 	if (!/complete/.test(await rec.textContent('.last'))) { fail('scan did not complete'); }
+	const coverage = rec.locator('#coverage');
+	const signatureCoverage = await coverage.locator('[data-stage="signatures"]').textContent();
+	if (!/\d+ (?:of|de) \d+ (?:checked|verificados)/.test(signatureCoverage)) { fail('signature coverage did not survive the page reload'); }
+	if (await coverage.locator('p[data-stage="logs"]').count() !== 1) { fail('coverage did not show that access logs were outside the scope of the scan'); }
 	const rows = await rec.$$eval('table tbody tr', (trs) => trs.length);
 	const [download] = await Promise.all([rec.waitForEvent('download'), rec.click('a:has-text("Export JSON")')]);
 	const lines = fs.readFileSync(await download.path(), 'utf8').trim().split('\n').filter(Boolean);
