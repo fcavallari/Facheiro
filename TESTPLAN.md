@@ -208,9 +208,11 @@ Expect: `INFO,INTEGRITY_RESTORED,...functions.php,core <ver>: pristine copy rest
 
 ---
 
-## E. Database scan (needs a real WordPress DB)
+## E. Database scan
 
-Run against `$WP` (or a copy of a real site). The scan is **read-only** — it issues only SELECTs — but run it against a staging copy if you're cautious.
+Run `bash tests/integration.sh` on Linux, macOS, or WSL with a local Docker engine on a Unix socket and PHP CLI with `mysqli` for the automated MariaDB fixture. It covers standalone CLI results and scanner resumption on a single site and a 27-site network, including the failure exit codes for wrong credentials and a wrong table prefix. The fixture is isolated from existing databases. The suite fails if its database cannot start or cannot be scanned.
+
+For the live WordPress and WP-CLI cases below, run against `$WP` (or a copy of a real site). The scan is **read-only** — it issues only SELECTs — but run it against a staging copy if you're cautious.
 
 **E1. Baseline on a clean install.** `$EW scandb=1 scandirectory=$WP`
 

@@ -59,7 +59,8 @@ A string added to the recovery page is written in Portuguese, goes through `App:
 includes/engine/   the scanner engine (namespace Facheiro\Engine, PHP 5.6 syntax, no WordPress dependency)
 includes/plugin/   the WordPress side (PHP 7.2+): admin page, WP-CLI, $wpdb and HTTP API adapters
 bin/facheiro.php  the standalone CLI entry
-tests/regress.sh   old-vs-new output diff over synthetic fixtures (needs the MariaDB fixture for the DB cases)
+tests/regress.sh   old-vs-new output diff over synthetic fixtures
+tests/integration.sh   temporary MariaDB fixture for CLI and scan resumption tests
 tests/chunking.php proves a scan run one unit per request yields the same findings as one uninterrupted run
 tests/admin-ui.js  Playwright run through the admin page
 tests/background-ui.js, findings-ui.js, signatures-ui.js   Playwright: runner/schedule, false positives and samples, signature editor
@@ -74,6 +75,8 @@ build/make-zip.php         builds dist/facheiro.zip, the release package
 recovery.php, includes/recovery/   recovery mode (runs without WordPress; PHP 5.6 syntax)
 site/              the project homepage and the reference (static HTML, not part of the plugin zip)
 ```
+
+Run `bash tests/integration.sh` from the checkout root on Linux, macOS, or WSL with a local Docker engine on a Unix socket and PHP CLI with `mysqli`. The script starts and removes a disposable MariaDB 11.4 instance with synthetic data and a dynamic port on `127.0.0.1`. The suite covers a single site, a 27-site network, and connection and query errors. It compares findings, summaries, coverage, and exit status between a continuous scan and scans resumed from PHP and JSON state. The fixture runs without a WordPress installation or WP-CLI.
 
 `.distignore` lists what stays out of the WordPress.org package (tests, tooling, docs for contributors, the homepage); `.gitattributes` leaves the same files out of `git archive` and GitHub's Download ZIP, and `build/make-checksums.php` refuses when the two lists disagree. Build the package with `php build/make-zip.php`: it writes `dist/facheiro.zip` with exactly the files listed under `files` in `checksums.json`, each checked against its checksum, and refuses when `checksums.json` is out of date. That zip is what to upload to WordPress.org, install on a test site and run Plugin Check on. A git checkout is not a release: Plugin Check reports its `tests/`, `build/`, `.claude/`, `CLAUDE.md` and the like as `application_detected`, `hidden_files`, `ai_instruction_directory`, `unexpected_markdown_file` and unguarded PHP.
 

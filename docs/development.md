@@ -59,7 +59,8 @@ Uma string acrescentada à página de recuperação é escrita em português, pa
 includes/engine/   o motor de varredura (namespace Facheiro\Engine, sintaxe do PHP 5.6, sem depender do WordPress)
 includes/plugin/   o lado WordPress (PHP 7.2+): página do painel, WP-CLI, adaptadores de $wpdb e da API HTTP
 bin/facheiro.php  a entrada da CLI independente
-tests/regress.sh   diff da saída antiga contra a nova sobre fixtures sintéticos (os casos de banco precisam do fixture MariaDB)
+tests/regress.sh   diff da saída antiga contra a nova sobre fixtures sintéticos
+tests/integration.sh   fixture MariaDB temporário para testes da CLI e de retomada
 tests/chunking.php prova que uma varredura rodada uma unidade por requisição dá os mesmos achados que uma execução ininterrupta
 tests/admin-ui.js  Playwright percorrendo a página do painel
 tests/background-ui.js, findings-ui.js, signatures-ui.js   Playwright: execução/agendamento, falsos positivos e amostras, editor de assinaturas
@@ -74,6 +75,8 @@ build/make-zip.php         monta o dist/facheiro.zip, o pacote de release
 recovery.php, includes/recovery/   modo de recuperação (roda sem o WordPress; sintaxe do PHP 5.6)
 site/              a página do projeto e a referência (HTML estático, fora do zip do plugin)
 ```
+
+Rode `bash tests/integration.sh` na raiz do checkout no Linux, macOS ou WSL, com Docker local via socket Unix e PHP CLI com `mysqli`. O script inicializa e remove um MariaDB 11.4 descartável, com uma porta dinâmica em `127.0.0.1` e dados sintéticos. A suíte cobre site único, uma rede de 27 sites e erros de conexão e consulta. Ela compara os achados, os resumos, a cobertura e o código de saída de uma execução contínua com a retomada a partir de estado PHP e JSON. O fixture dispensa uma instalação de WordPress e WP-CLI.
 
 As suítes Playwright conferem o texto em inglês, então rode-as num site cujo idioma seja o inglês.
 
