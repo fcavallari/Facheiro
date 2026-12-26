@@ -200,6 +200,9 @@ try {
     expect_panel($continuous['summaries'] === $resumed['summaries'], 'Panel summaries or coverage differ after resumption.');
     expect_panel($continuous['counts'] === $resumed['counts'], 'Panel severity counts differ after resumption.');
     echo "PASS  WordPress panel continuous/resumed report parity\n";
+    if ('1' === getenv('FACHEIRO_INTEGRATION_BROWSER')) {
+        integration_browser('panel-reload.js', array('base' => $base, 'log' => $log, 'user' => $user, 'password' => $password));
+    }
 } catch (Throwable $error) {
     fwrite(STDERR, 'FAIL  ' . $error->getMessage() . "\n");
     $result = 1;

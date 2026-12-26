@@ -80,6 +80,14 @@ Rode `bash tests/integration.sh` na raiz do checkout no Linux, macOS ou WSL, com
 
 Use `bash tests/integration.sh --web` para validar também o painel e a recuperação. Essa opção requer PHP CLI 7.4 ou posterior com `curl`, `proc_open` e as extensões `json` e `hash` (por exemplo, PHP 8.4), além dos requisitos acima. O teste do painel extrai uma cópia descartável do WordPress de uma imagem fixada e chama as ações AJAX autenticadas. O teste da recuperação faz login e chama as ações HTTP na rota independente, usando a rede de 27 sites. Ambos comparam uma varredura concluída em uma única requisição de trabalho com uma varredura forçada a salvar estado e retomá-lo em outras requisições. Os testes verificam os achados exportados e a cobertura persistida.
 
+Use `bash tests/integration.sh --browser` para acrescentar os testes de recarregamento no Chromium. O Playwright inicia a varredura pela interface, aguarda um checkpoint salvo, recarrega a página e verifica a conclusão, a cobertura e o relatório exportado. Com Node.js 18 ou posterior, prepare o navegador na raiz do checkout.
+
+```sh
+npm install --no-save --package-lock=false playwright@1.61.1
+npx playwright install --only-shell chromium
+bash tests/integration.sh --browser
+```
+
 As suítes Playwright conferem o texto em inglês, então rode-as num site cujo idioma seja o inglês.
 
 O `.distignore` lista o que fica fora do pacote do WordPress.org (testes, ferramentas, documentação para quem contribui, a página do projeto); o `.gitattributes` deixa os mesmos arquivos fora do `git archive` e do Download ZIP do GitHub, e o `build/make-checksums.php` se recusa a rodar quando as duas listas divergem. Monte o pacote com `php build/make-zip.php`: ele grava o `dist/facheiro.zip` com exatamente os arquivos listados em `files` no `checksums.json`, cada um conferido com o seu checksum, e se recusa quando o `checksums.json` está desatualizado. Esse zip é o que se envia ao WordPress.org, se instala num site de teste e se passa pelo Plugin Check. Um checkout do git não é um release: o Plugin Check relata `tests/`, `build/`, `.claude/`, `CLAUDE.md` e afins como `application_detected`, `hidden_files`, `ai_instruction_directory`, `unexpected_markdown_file` e PHP sem proteção.

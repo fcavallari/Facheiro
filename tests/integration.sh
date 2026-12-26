@@ -14,12 +14,14 @@ fail() {
     exit 1
 }
 
+browser=0
 case "${1:-}" in
     '') web=0 ;;
     --web) web=1 ;;
-    *) fail 'Usage: bash tests/integration.sh [--web]' ;;
+    --browser) web=1; browser=1 ;;
+    *) fail 'Usage: bash tests/integration.sh [--web|--browser]' ;;
 esac
-[ "$#" -le 1 ] || fail 'Usage: bash tests/integration.sh [--web]'
+[ "$#" -le 1 ] || fail 'Usage: bash tests/integration.sh [--web|--browser]'
 
 command -v docker >/dev/null || fail 'Docker is required.'
 command -v php >/dev/null || fail 'PHP CLI is required.'
@@ -33,6 +35,12 @@ if [ "$web" -eq 1 ]; then
         || fail 'Web integration requires PHP 7.4+ with curl and proc_open.'
     php -r 'exit(extension_loaded("json") && extension_loaded("hash") ? 0 : 1);' \
         || fail 'The pinned WordPress fixture checks for the json and hash extensions. Use a compatible PHP CLI, such as PHP 8.4.'
+fi
+
+if [ "$browser" -eq 1 ]; then
+    command -v node >/dev/null || fail 'Browser integration requires Node.js.'
+    node -e 'require(require.resolve("playwright", {paths: [process.argv[1]]}))' "$repo/tests" \
+        || fail 'Install Playwright and its Chromium browser before running --browser.'
 fi
 
 # The published port and PHP client must refer to this host.
@@ -254,6 +262,7 @@ EOF
     ' "$repo" "$work/panel" "$work/network"
 
     export FACHEIRO_INTEGRATION_WORK="$work"
+    export FACHEIRO_INTEGRATION_BROWSER="$browser"
     php "$repo/tests/panel-integration.php" "$work/panel" "$work/access.log"
     php "$repo/tests/recovery-integration.php" "$work/network" "$work/access.log"
 fi
