@@ -120,3 +120,27 @@ function integration_fixture($root, $log, $site)
     }
     return array($work . '/' . $site, $work . '/access.log');
 }
+
+// Keep generated credentials off the command line and reuse the live server
+// and database from the HTTP test.
+function integration_browser($script, array $fixture)
+{
+    $input = json_encode($fixture);
+    if (false === $input) {
+        throw new RuntimeException('Could not encode the browser fixture.');
+    }
+    $process = proc_open('exec node ' . escapeshellarg(__DIR__ . '/' . $script), array(
+        0 => array('pipe', 'r'),
+        1 => STDOUT,
+        2 => STDERR,
+    ), $pipes);
+    if (!is_resource($process)) {
+        throw new RuntimeException('Could not start ' . $script . '.');
+    }
+    $written = fwrite($pipes[0], $input);
+    fclose($pipes[0]);
+    $status = proc_close($process);
+    if (strlen($input) !== $written || 0 !== $status) {
+        throw new RuntimeException($script . ' did not pass.');
+    }
+}

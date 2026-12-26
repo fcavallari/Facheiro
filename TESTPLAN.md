@@ -267,7 +267,7 @@ Scale and resumability: create 60 more sites (`wpmu_create_blog()` in a `wp eval
 
 ## F. The plugin
 
-Run `bash tests/integration.sh --web` to compare uninterrupted and resumed scans through the authenticated panel and recovery HTTP routes with the disposable MariaDB fixture from E. The web tests need PHP CLI 7.4+ with `curl`, `proc_open`, and the `json` and `hash` extensions (for example, PHP 8.4). The command provisions its own WordPress files and needs no WP-CLI. Use a separate WordPress installation and WP-CLI for the live cases below.
+Run `bash tests/integration.sh --web` to compare uninterrupted and resumed scans through the authenticated panel and recovery HTTP routes with the disposable MariaDB fixture from E. The web tests need PHP CLI 7.4+ with `curl`, `proc_open`, and the `json` and `hash` extensions (for example, PHP 8.4). The command provisions its own WordPress files and needs no WP-CLI. Add the Playwright reload tests against the same fixture with `bash tests/integration.sh --browser`. See the browser setup in [Development](docs/development.en.md#development). Use a separate WordPress installation and WP-CLI for the live cases below.
 
 Install the repo as `wp-content/plugins/facheiro` on a disposable site (a symlink works) and activate it with `WP_DEBUG` and `WP_DEBUG_LOG` on. Nothing plugin-specific should appear in `wp-content/debug.log` at any point below (WordPress' own "could not establish a secure connection to WordPress.org" warnings on an offline box are not ours).
 

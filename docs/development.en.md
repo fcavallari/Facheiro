@@ -80,6 +80,14 @@ Run `bash tests/integration.sh` from the checkout root on Linux, macOS, or WSL w
 
 Run `bash tests/integration.sh --web` to also check the admin panel and recovery. This option requires PHP CLI 7.4 or later with `curl`, `proc_open`, and the `json` and `hash` extensions (for example, PHP 8.4), in addition to the requirements above. The admin test extracts a disposable WordPress installation from a pinned image and calls the authenticated AJAX actions. The recovery test signs in and calls the standalone HTTP route against the 27-site network. Both compare a scan that finishes in one work request with a scan forced to save state and resume in later requests. The tests check exported findings and persisted coverage.
 
+Run `bash tests/integration.sh --browser` to add the Chromium reload tests. Playwright starts the scan through the UI, waits for a saved checkpoint, reloads the page, and checks completion, coverage, and the exported report. Set up the browser from the checkout root with Node.js 18 or later.
+
+```sh
+npm install --no-save --package-lock=false playwright@1.61.1
+npx playwright install --only-shell chromium
+bash tests/integration.sh --browser
+```
+
 `.distignore` lists what stays out of the WordPress.org package (tests, tooling, docs for contributors, the homepage); `.gitattributes` leaves the same files out of `git archive` and GitHub's Download ZIP, and `build/make-checksums.php` refuses when the two lists disagree. Build the package with `php build/make-zip.php`: it writes `dist/facheiro.zip` with exactly the files listed under `files` in `checksums.json`, each checked against its checksum, and refuses when `checksums.json` is out of date. That zip is what to upload to WordPress.org, install on a test site and run Plugin Check on. A git checkout is not a release: Plugin Check reports its `tests/`, `build/`, `.claude/`, `CLAUDE.md` and the like as `application_detected`, `hidden_files`, `ai_instruction_directory`, `unexpected_markdown_file` and unguarded PHP.
 
 `composer install` brings PHPCS with the WordPress and PHPCompatibility standards; `composer phpcs` must come back clean before a release. `TESTPLAN.md` lists the fixtures and the live wordpress.org tests that need a networked site.

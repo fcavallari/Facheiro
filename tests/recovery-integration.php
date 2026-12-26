@@ -172,6 +172,9 @@ try {
     recovery_expect(!empty($coverage['coverage_correlate']['complete']) && 1 === $coverage['coverage_correlate']['metrics']['correlated_files'],
         'Recovery correlation coverage did not retain the known correlation.');
     echo "PASS  Recovery HTTP replay retained findings, coverage and rendered results\n";
+    if ('1' === getenv('FACHEIRO_INTEGRATION_BROWSER')) {
+        integration_browser('recovery-reload.js', array('base' => $server->base_url(), 'log' => $log, 'key' => $key));
+    }
 } catch (Exception $error) {
     $result = 1;
     fwrite(STDERR, 'FAIL  ' . $error->getMessage() . "\n");
