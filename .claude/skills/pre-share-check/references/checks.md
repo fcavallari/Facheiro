@@ -36,10 +36,9 @@ Notes:
   already there.
 - `php -l` runs on the local PHP (8.x), so it cannot see PHP 5.6 problems in
   the engine. `composer phpcs` is what catches those.
-- `tests/regress.sh` takes about ten seconds and prints `SKIP` for the
-  database cases when the MariaDB fixture is not running, and for cases the
-  filesystem or a root user makes impossible. Report the skips by name: a
-  skipped case is a case nobody looked at.
+- `tests/regress.sh` reports `SKIP` for cases the filesystem or a root user
+  makes impossible. Report each skip by name. The MariaDB suite is a separate
+  command in the manual checks below.
 - `tests/regress.sh` and `tests/checksums.sh` run the code in the working
   tree and create scratch folders in the system temp directory. They do not
   change the repository.
@@ -78,7 +77,7 @@ it on their test site. Never count them as passed.
 | `Facheiro_Admin*`, `assets/admin.js`, `assets/admin.css` | admin pages | the matching Playwright file: `tests/admin-ui.js`, `background-ui.js`, `findings-ui.js`, `signatures-ui.js`, `hardening-ui.js` |
 | `recovery.php`, `includes/recovery/` | recovery page | `tests/recovery.js` |
 | `Facheiro_Abilities` | assistant tools | `tests/mcp-stdio.js` |
-| database scan (`includes/engine/database.php`, `db.php`, `Facheiro_WP_Db`) | DB cases | `tests/regress.sh` with the MariaDB fixture, `TESTPLAN.md` section E |
+| database scan (`includes/engine/database.php`, `db.php`, `Facheiro_WP_Db`) | DB cases | `bash tests/integration.sh` with local Docker and PHP `mysqli`, then the live WordPress cases in `TESTPLAN.md` section E |
 | integrity, restore, `Http` | live wordpress.org tests | `TESTPLAN.md` sections B and D |
 | any admin-facing string | translation files | the `wp i18n` commands in `docs/development.en.md`, Translations |
 | anything headed for a release | Plugin Check | `php build/make-zip.php`, then Plugin Check on `dist/facheiro.zip` (`TESTPLAN.md` F13) |

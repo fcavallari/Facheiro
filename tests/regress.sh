@@ -9,9 +9,7 @@
 #   tests/regress.sh [git-ref-of-old-script]   (default: 1f5abde, main when the
 #   single-file script was merged)
 #
-# The database cases need the MariaDB fixture from TESTPLAN E (database
-# wp_test reachable through /run/mysqld/mysqld.sock); they are skipped
-# with a note when the server is not running.
+# Run the portable MariaDB cases separately with bash tests/integration.sh.
 set -u
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -82,12 +80,6 @@ touch -t 202406010000 "$WP/wp-includes/file7.php"
 touch -t 202401010000 "$WP/wp-login.php"
 EMPTY="$WORK/empty"
 mkdir -p "$EMPTY"
-
-SP_DBROOT="${FACHEIRO_DBROOT:-/tmp/claude-0/-home-user-repo/17782ee5-9ca9-5ef3-84d1-5311e5ee9ae3/scratchpad/dbroot}"
-DB_UP=0
-if command -v mysqladmin >/dev/null 2>&1 && mysqladmin --socket=/run/mysqld/mysqld.sock ping >/dev/null 2>&1 && [ -f "$SP_DBROOT/wp-config.php" ]; then
-    DB_UP=1
-fi
 
 ###############
 # Runner
@@ -160,20 +152,6 @@ compare "scanall offline (no db)"     scanall=1 "checksumdir=$EMPTY" "scandirect
 compare "scanall + scanlog"           scanall=1 "scanlog=$LOGS" "checksumdir=$EMPTY" "scandirectory=$WP"
 compare "scanall restore ignored"     scanall=1 restore=1 "checksumdir=$EMPTY" "scandirectory=$WP"
 mv "$WORK/loader.php" "$WP/wp-content/mu-plugins/loader.php"
-
-if [ "$DB_UP" = 1 ]; then
-    compare "scandb infected"         scandb=1 "scandirectory=$SP_DBROOT"
-    compare "scanall with db"         scanall=1 "checksumdir=$EMPTY" "scandirectory=$SP_DBROOT"
-    for variant in root_badprefix root_badpass root_tcp; do
-        if [ -d "$(dirname "$SP_DBROOT")/$variant" ]; then
-            compare "scandb $variant"       scandb=1 "scandirectory=$(dirname "$SP_DBROOT")/$variant"
-            compare "scanall $variant"      scanall=1 "checksumdir=$EMPTY" "scandirectory=$(dirname "$SP_DBROOT")/$variant"
-        fi
-    done
-else
-    SKIP=$((SKIP+1))
-    echo "SKIP  database cases (MariaDB not reachable or $SP_DBROOT missing)"
-fi
 
 ###############
 # Real cleanup: both must leave the same bytes on disk.
@@ -327,7 +305,7 @@ else
     FAIL=$((FAIL+1)); echo "FAIL  normalization coverage: $out"
 fi
 printf '%s\n' '192.0.2.12 - - [10/Dec/2026:10:10:00 +0000] "GET / HTTP/1.1" 200 10 "-" "test-client"' > "$WORK/coverage-access.log"
-if php "$REPO/tests/chunking.php" "$GAP_WP" "$WORK/coverage-access.log" --coverage; then
+if php "$REPO/tests/chunking.php" "$GAP_WP" "$WORK/coverage-access.log" --coverage "--checksum-dir=$EMPTY"; then
     PASS=$((PASS+1))
 else
     FAIL=$((FAIL+1))

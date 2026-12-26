@@ -13,14 +13,15 @@ Layout:
 - `includes/plugin/` — WordPress side (PHP 7.2+): `Facheiro_Plugin` (bootstrap, table, `make_context()`), `Facheiro_WP_Http` (WordPress HTTP API adapter), `Facheiro_WP_Db` (`$wpdb` adapter), `Facheiro_Job` + `Facheiro_Store_Reporter` (resumable admin scan), `Facheiro_Settings` (runner mode, schedule, log path; option `facheiro_settings`), `Facheiro_Cron` (WP-Cron background runner `facheiro_run_job` and the recurring `facheiro_scheduled_scan`), `Facheiro_False_Positives` (review marks, option `facheiro_false_positives`), `Facheiro_Sample` (encrypted sample zip), `Facheiro_Signatures` (custom signature store, option `facheiro_signatures`, installed into the engine whenever `make_context()` builds a scan Context), `Facheiro_Abilities` (WordPress abilities for AI assistants over MCP), `Facheiro_Hardening` (web server rules: Apache/LiteSpeed `.htaccess` blocks and the Nginx file, apply with health check and rollback, live checks; option `facheiro_hardening`), `Facheiro_Recovery_Key` (the key file that unlocks recovery mode), `Facheiro_Admin` (top-level Facheiro menu with Scan / Signatures / Hardening / Recovery / AI assistants tabs, ajax, settings form, export; the Hardening and Recovery tabs live in `Facheiro_Admin_Hardening` and `Facheiro_Admin_Recovery`), `Facheiro_CLI` (WP-CLI, including `harden` and `recovery-key`).
 - `bin/facheiro.php` — standalone CLI entry (`php bin/facheiro.php key=value ...`); refuses non-CLI SAPIs.
 - `recovery.php` + `includes/recovery/` — recovery mode: a key-protected web page that runs the engine **without WordPress** (namespace `Facheiro\Recovery`, PHP 5.6 syntax like the engine, its own escaping/CSRF/session code because no WordPress function exists there).
-- `tests/` — `regress.sh` (old-vs-new output diff), `chunking.php` (resumability), Playwright `admin-ui.js`, `background-ui.js`, `findings-ui.js`, `signatures-ui.js`, `hardening-ui.js` (needs Apache with `AllowOverride All`), `recovery.js` (breaks and repairs the site), and `mcp-stdio.js` (MCP session through the MCP Adapter). No PHPUnit.
+- `tests/` — `regress.sh` (old-vs-new output diff), `integration.sh` (portable MariaDB fixture), `chunking.php` (resumability), Playwright `admin-ui.js`, `background-ui.js`, `findings-ui.js`, `signatures-ui.js`, `hardening-ui.js` (needs Apache with `AllowOverride All`), `recovery.js` (breaks and repairs the site), and `mcp-stdio.js` (MCP session through the MCP Adapter). No PHPUnit.
 
 ## Commands
 
 ```sh
 php -l <file>                                # lint — run after every change
 php bin/facheiro.php help=1                 # CLI options
-tests/regress.sh [old-ref]                   # must report failed=0 (DB cases need the MariaDB fixture; see TESTPLAN E)
+tests/regress.sh [old-ref]                   # must report failed=0
+bash tests/integration.sh                    # CLI and resumption with a disposable MariaDB fixture (Docker, PHP mysqli)
 php tests/chunking.php /path/to/wp-root      # must print IDENTICAL
 php build/make-checksums.php                 # after changing ANY tracked file: rewrites checksums.json
 php build/make-zip.php                       # release package dist/facheiro.zip (what Plugin Check and WordPress.org get)
