@@ -88,6 +88,8 @@ npx playwright install --only-shell chromium
 bash tests/integration.sh --browser
 ```
 
+O GitHub Actions roda essa mesma suíte em cada pull request na verificação **MariaDB and Chromium**.
+
 As suítes Playwright conferem o texto em inglês, então rode-as num site cujo idioma seja o inglês.
 
 O `.distignore` lista o que fica fora do pacote do WordPress.org (testes, ferramentas, documentação para quem contribui, a página do projeto); o `.gitattributes` deixa os mesmos arquivos fora do `git archive` e do Download ZIP do GitHub, e o `build/make-checksums.php` se recusa a rodar quando as duas listas divergem. Monte o pacote com `php build/make-zip.php`: ele grava o `dist/facheiro.zip` com exatamente os arquivos listados em `files` no `checksums.json`, cada um conferido com o seu checksum, e se recusa quando o `checksums.json` está desatualizado. Esse zip é o que se envia ao WordPress.org, se instala num site de teste e se passa pelo Plugin Check. Um checkout do git não é um release: o Plugin Check relata `tests/`, `build/`, `.claude/`, `CLAUDE.md` e afins como `application_detected`, `hidden_files`, `ai_instruction_directory`, `unexpected_markdown_file` e PHP sem proteção.

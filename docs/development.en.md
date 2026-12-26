@@ -88,6 +88,8 @@ npx playwright install --only-shell chromium
 bash tests/integration.sh --browser
 ```
 
+GitHub Actions runs the same suite on every pull request in the **MariaDB and Chromium** check.
+
 `.distignore` lists what stays out of the WordPress.org package (tests, tooling, docs for contributors, the homepage); `.gitattributes` leaves the same files out of `git archive` and GitHub's Download ZIP, and `build/make-checksums.php` refuses when the two lists disagree. Build the package with `php build/make-zip.php`: it writes `dist/facheiro.zip` with exactly the files listed under `files` in `checksums.json`, each checked against its checksum, and refuses when `checksums.json` is out of date. That zip is what to upload to WordPress.org, install on a test site and run Plugin Check on. A git checkout is not a release: Plugin Check reports its `tests/`, `build/`, `.claude/`, `CLAUDE.md` and the like as `application_detected`, `hidden_files`, `ai_instruction_directory`, `unexpected_markdown_file` and unguarded PHP.
 
 `composer install` brings PHPCS with the WordPress and PHPCompatibility standards; `composer phpcs` must come back clean before a release. `TESTPLAN.md` lists the fixtures and the live wordpress.org tests that need a networked site.
