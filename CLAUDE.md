@@ -22,6 +22,7 @@ php -l <file>                                # lint — run after every change
 php bin/facheiro.php help=1                 # CLI options
 tests/regress.sh [old-ref]                   # must report failed=0
 bash tests/integration.sh                    # CLI and resumption with a disposable MariaDB fixture (Docker, PHP mysqli)
+bash tests/integration.sh --web              # also test authenticated panel and recovery resumption (see TESTPLAN F)
 php tests/chunking.php /path/to/wp-root      # must print IDENTICAL
 php build/make-checksums.php                 # after changing ANY tracked file: rewrites checksums.json
 php build/make-zip.php                       # release package dist/facheiro.zip (what Plugin Check and WordPress.org get)
